@@ -1,0 +1,8 @@
+{
+  "goal": "Demonstrates the approval gate: this harmless move is marked as a purchase action",
+  "steps": [
+    {"type": "move", "x": 300, "y": 300,
+     "risk": "purchase", "description": "pretend this clicks 'Buy now'"},
+    {"type": "screenshot", "label": "after_approval"}
+  ]
+}
