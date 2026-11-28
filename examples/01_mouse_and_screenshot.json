@@ -1,0 +1,10 @@
+{
+  "goal": "Harmless check: move the mouse in a small square and take a screenshot",
+  "steps": [
+    {"type": "move", "x": 200, "y": 200, "description": "top-left of the square"},
+    {"type": "move", "x": 400, "y": 200},
+    {"type": "move", "x": 400, "y": 400},
+    {"type": "move", "x": 200, "y": 400},
+    {"type": "screenshot", "label": "square_done"}
+  ]
+}

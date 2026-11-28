@@ -1,0 +1,8 @@
+{
+  "goal": "Emergency-stop test: run this, then stop it with Ctrl+C, `python main.py stop` from a second terminal, or by throwing the mouse into a screen corner",
+  "steps": [
+    {"type": "move", "x": 300, "y": 300},
+    {"type": "wait", "seconds": 60, "description": "long pause so there is time to trigger the stop"},
+    {"type": "move", "x": 500, "y": 500, "description": "must NEVER run if the stop worked"}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "goal": "macOS smoke test: open TextEdit via Spotlight and type a line",
+  "steps": [
+    {"type": "hotkey", "keys": ["command", "space"], "description": "open Spotlight"},
+    {"type": "wait", "seconds": 1},
+    {"type": "type_text", "text": "TextEdit"},
+    {"type": "wait", "seconds": 1},
+    {"type": "press", "key": "enter"},
+    {"type": "wait", "seconds": 2},
+    {"type": "hotkey", "keys": ["command", "n"], "description": "new document"},
+    {"type": "wait", "seconds": 1},
+    {"type": "type_text", "text": "Hello from the Autonomous Computer Operator! Café ✓"},
+    {"type": "screenshot", "label": "textedit_hello"}
+  ]
+}

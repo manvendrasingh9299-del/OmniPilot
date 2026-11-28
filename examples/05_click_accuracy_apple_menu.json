@@ -1,0 +1,9 @@
+{
+  "goal": "Retina accuracy check: click the Apple menu (top-left of the menu bar) then close it",
+  "steps": [
+    {"type": "click", "x": 16, "y": 10, "description": "the Apple logo; the menu should open"},
+    {"type": "wait", "seconds": 1},
+    {"type": "screenshot", "label": "apple_menu_open"},
+    {"type": "press", "key": "escape"}
+  ]
+}
