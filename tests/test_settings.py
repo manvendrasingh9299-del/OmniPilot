@@ -1,0 +1,60 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from config.settings import PROJECT_ROOT, Settings
+from core.errors import ConfigError
+
+
+class SettingsTests(unittest.TestCase):
+    def load(self, yaml_text=None, env=None, dotenv=None):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        cfg = None
+        if yaml_text is not None:
+            cfg = tmp / "c.yaml"
+            cfg.write_text(yaml_text)
+        denv = tmp / ".env"
+        if dotenv is not None:
+            denv.write_text(dotenv)
+        return Settings.load(cfg, env=env or {}, dotenv_path=denv)
+
+    def test_shipped_defaults_load(self):
+        s = Settings.load(env={}, dotenv_path="/nonexistent")
+        self.assertEqual((s.backend, s.screenshot_after, s.failsafe), ("auto", "on_error", True))
+        self.assertEqual(s.audit_log_path, PROJECT_ROOT / "logs" / "audit.jsonl")
+        self.assertEqual(s.allowed_apps, [])
+
+    def test_precedence_yaml_then_dotenv_then_env(self):
+        s = self.load("action_delay: 1.0\nmove_duration: 1.0\ntype_interval: 1.0\n",
+                      env={"OPERATOR_TYPE_INTERVAL": "3"},
+                      dotenv="OPERATOR_MOVE_DURATION=2\nOPERATOR_TYPE_INTERVAL=9\n# comment\n")
+        self.assertEqual((s.action_delay, s.move_duration, s.type_interval), (1.0, 2.0, 3.0))
+
+    def test_env_list_and_bool_and_hotkey_parsing(self):
+        s = self.load("", env={"OPERATOR_ALLOWED_APPS": "Safari, Notes", "OPERATOR_FAILSAFE": "off",
+                               "OPERATOR_EXTRA_DESTRUCTIVE_HOTKEYS": "ctrl+shift+p;alt+f4"})
+        self.assertEqual(s.allowed_apps, ["Safari", "Notes"])
+        self.assertIs(s.failsafe, False)
+        self.assertEqual(s.extra_destructive_hotkeys, [["ctrl", "shift", "p"], ["alt", "f4"]])
+
+    def test_invalid_values_rejected(self):
+        for kwargs in [dict(yaml_text="backend: nope\n"), dict(yaml_text="screenshot_after: sometimes\n"),
+                       dict(yaml_text="action_delay: -1\n"), dict(yaml_text="bogus_key: 1\n"),
+                       dict(yaml_text="- a list\n"), dict(yaml_text="", env={"OPERATOR_FAILSAFE": "maybe"}),
+                       dict(yaml_text="", env={"OPERATOR_ACTION_DELAY": "fast"})]:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
+                self.load(**kwargs)
+
+    def test_missing_explicit_config_is_an_error(self):
+        with self.assertRaises(ConfigError):
+            Settings.load("/nonexistent/config.yaml", env={}, dotenv_path="/nonexistent")
+
+    def test_relative_paths_resolve_against_project_root(self):
+        s = self.load("logs_dir: my_logs\n")
+        self.assertEqual(s.logs_dir, PROJECT_ROOT / "my_logs")
+        self.assertEqual(s.stop_file, PROJECT_ROOT / "my_logs" / "STOP")
+
+
+if __name__ == "__main__":
+    unittest.main()

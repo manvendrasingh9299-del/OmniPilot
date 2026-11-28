@@ -1,0 +1,23 @@
+# Default configuration. Every key can be overridden by an environment variable named
+# OPERATOR_<KEY> (e.g. OPERATOR_ACTION_DELAY=0.5) or by a .env file in the project root.
+# Lists in environment variables are comma-separated; hotkey lists use ';' between
+# combos and '+' inside them (e.g. "cmd+shift+q;alt+f4").
+
+backend: auto              # auto | mock | pyautogui
+display_index: 0           # monitor used for screenshots (only 0 supported in Phase 1)
+
+# Timing
+action_delay: 0.3          # seconds to pause between actions
+move_duration: 0.2         # seconds a mouse move takes
+type_interval: 0.02        # seconds between typed characters
+approval_timeout: 300      # seconds to wait for a human before treating approval as denied
+
+# Safety
+failsafe: true             # moving the mouse to a screen corner triggers the emergency stop
+allowed_apps: []           # if non-empty, input actions only run while one of these apps is frontmost
+allowed_directories: []    # file operations are denied outside these directories (empty = none allowed)
+extra_destructive_hotkeys: []   # extra shortcuts that require approval, e.g. [["ctrl", "shift", "p"]]
+extra_restricted_patterns: []   # extra regexes; typed text matching them requires approval
+
+# Evidence
+screenshot_after: on_error # never | on_error | always
