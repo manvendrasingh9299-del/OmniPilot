@@ -46,6 +46,22 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
                 self.load(**kwargs)
 
+    def test_phase2_settings(self):
+        s = self.load("", env={"OPERATOR_OCR_ENGINE": "tesseract", "OPERATOR_OCR_LANGUAGE": "eng+deu",
+                               "OPERATOR_OCR_MIN_CONFIDENCE": "55", "OPERATOR_TEXT_MATCH_THRESHOLD": "0.9",
+                               "OPERATOR_USE_ACCESSIBILITY": "true"})
+        self.assertEqual((s.ocr_engine, s.ocr_language, s.ocr_min_confidence, s.text_match_threshold, s.use_accessibility),
+                         ("tesseract", "eng+deu", 55.0, 0.9, True))
+
+    def test_accessibility_is_off_by_default_until_verified_on_a_mac(self):
+        self.assertFalse(Settings.load(env={}, dotenv_path="/nonexistent").use_accessibility)
+
+    def test_invalid_phase2_values(self):
+        for yaml_text in ("ocr_engine: paddle\n", "ocr_min_confidence: 101\n", "ocr_min_confidence: -1\n",
+                          "text_match_threshold: 0.3\n", "text_match_threshold: 1.5\n", "use_accessibility: maybe\n"):
+            with self.subTest(yaml_text=yaml_text), self.assertRaises(ConfigError):
+                self.load(yaml_text)
+
     def test_missing_explicit_config_is_an_error(self):
         with self.assertRaises(ConfigError):
             Settings.load("/nonexistent/config.yaml", env={}, dotenv_path="/nonexistent")

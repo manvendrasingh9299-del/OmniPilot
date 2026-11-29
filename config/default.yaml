@@ -21,3 +21,10 @@ extra_restricted_patterns: []   # extra regexes; typed text matching them requir
 
 # Evidence
 screenshot_after: on_error # never | on_error | always
+
+# Screen understanding (Phase 2)
+ocr_engine: auto           # auto (Tesseract, then Apple Vision) | tesseract | vision (macOS, unverified)
+ocr_language: eng          # Tesseract language code(s), e.g. "eng+deu"
+ocr_min_confidence: 40     # drop OCR words below this confidence (0-100)
+text_match_threshold: 0.8  # fuzzy match strictness for words of 5+ letters (0.5-1.0; shorter words must match exactly)
+use_accessibility: false   # read the macOS accessibility tree first (unverified; check with `analyze --ax`)

@@ -37,6 +37,12 @@ class ActionType(str, Enum):
     SCREENSHOT = "screenshot"
     GET_CLIPBOARD = "get_clipboard"
     SET_CLIPBOARD = "set_clipboard"
+    # screen understanding (Phase 2)
+    READ_SCREEN = "read_screen"
+    FIND_TEXT = "find_text"
+    CLICK_TEXT = "click_text"
+    WAIT_FOR_TEXT = "wait_for_text"
+    WAIT_UNTIL_STABLE = "wait_until_stable"
 
 
 class Risk(str, Enum):
@@ -67,6 +73,15 @@ _SPECS: dict[ActionType, tuple[dict[str, str], dict[str, str]]] = {
     ActionType.SCREENSHOT: ({}, {"label": "str", "display": "int"}),
     ActionType.GET_CLIPBOARD: ({}, {"sensitive": "bool"}),
     ActionType.SET_CLIPBOARD: ({"text": "str"}, {"sensitive": "bool"}),
+    ActionType.READ_SCREEN: ({}, {}),
+    ActionType.FIND_TEXT: ({"text": "query"}, {"exact": "bool", "region": "rect"}),
+    ActionType.CLICK_TEXT: (
+        {"text": "query"}, {"exact": "bool", "nth": "posint", "button": "button", "region": "rect"},
+    ),
+    ActionType.WAIT_FOR_TEXT: (
+        {"text": "query"}, {"timeout": "number", "gone": "bool", "exact": "bool"},
+    ),
+    ActionType.WAIT_UNTIL_STABLE: ({}, {"timeout": "number", "stable_for": "number"}),
 }
 
 _BUTTONS = {"left", "right", "middle"}
@@ -89,6 +104,13 @@ def _check_param(action: str, name: str, kind: str, value: Any) -> None:
         )
     elif kind == "str":
         ok = isinstance(value, str) and len(value) <= MAX_TEXT_LENGTH
+    elif kind == "query":
+        ok = isinstance(value, str) and 0 < len(value.strip()) <= 500
+    elif kind == "posint":
+        ok = _is_int(value) and value >= 1
+    elif kind == "rect":   # [left, top, width, height] in logical points
+        ok = (isinstance(value, (list, tuple)) and len(value) == 4 and all(_is_int(v) for v in value)
+              and value[2] > 0 and value[3] > 0)
     elif kind == "bool":
         ok = isinstance(value, bool)
     elif kind == "button":
@@ -146,6 +168,9 @@ class Action:
             raise ActionValidationError("scroll: give both x and y, or neither")
         if self.type is ActionType.WAIT and self.params["seconds"] > MAX_WAIT_SECONDS:
             raise ActionValidationError(f"wait: seconds must be <= {MAX_WAIT_SECONDS}")
+        for key in ("timeout", "stable_for"):
+            if self.params.get(key, 0) > MAX_WAIT_SECONDS:
+                raise ActionValidationError(f"{name}: {key} must be <= {MAX_WAIT_SECONDS}")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Action":

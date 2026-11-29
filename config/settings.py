@@ -14,6 +14,7 @@ from core.errors import ConfigError
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BACKENDS = {"auto", "mock", "pyautogui"}
 SCREENSHOT_MODES = {"never", "on_error", "always"}
+OCR_ENGINES = {"auto", "tesseract", "vision"}
 
 _KINDS = {
     "backend": "str", "display_index": "int", "logs_dir": "path",
@@ -22,6 +23,8 @@ _KINDS = {
     "approval_timeout": "float", "failsafe": "bool", "screenshot_after": "str",
     "allowed_apps": "list", "allowed_directories": "list",
     "extra_destructive_hotkeys": "hotkeys", "extra_restricted_patterns": "list",
+    "ocr_engine": "str", "ocr_language": "str", "ocr_min_confidence": "float",
+    "text_match_threshold": "float", "use_accessibility": "bool",
 }
 
 
@@ -84,6 +87,11 @@ class Settings:
     allowed_directories: list[str] = field(default_factory=list)
     extra_destructive_hotkeys: list[list[str]] = field(default_factory=list)
     extra_restricted_patterns: list[str] = field(default_factory=list)
+    ocr_engine: str = "auto"
+    ocr_language: str = "eng"
+    ocr_min_confidence: float = 40.0
+    text_match_threshold: float = 0.8
+    use_accessibility: bool = False
 
     def __post_init__(self) -> None:
         self.logs_dir = _as_path(self.logs_dir)
@@ -108,8 +116,20 @@ class Settings:
                 f"screenshot_after must be one of {sorted(SCREENSHOT_MODES)}, "
                 f"got {self.screenshot_after!r}"
             )
-        if not isinstance(self.failsafe, bool):
-            raise ConfigError("failsafe must be true or false")
+        for name in ("failsafe", "use_accessibility"):
+            if not isinstance(getattr(self, name), bool):
+                raise ConfigError(f"{name} must be true or false")
+        if self.ocr_engine not in OCR_ENGINES:
+            raise ConfigError(f"ocr_engine must be one of {sorted(OCR_ENGINES)}, got {self.ocr_engine!r}")
+        try:
+            self.ocr_min_confidence = float(self.ocr_min_confidence)
+            self.text_match_threshold = float(self.text_match_threshold)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"Invalid numeric setting: {exc}") from exc
+        if not 0 <= self.ocr_min_confidence <= 100:
+            raise ConfigError("ocr_min_confidence must be between 0 and 100")
+        if not 0.5 <= self.text_match_threshold <= 1.0:
+            raise ConfigError("text_match_threshold must be between 0.5 and 1.0")
 
     @classmethod
     def load(
