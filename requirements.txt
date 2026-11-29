@@ -1,7 +1,13 @@
-# Phase 0-1 runtime dependencies. Later phases add FastAPI, Playwright, OCR, etc. as they are built.
+# Runtime dependencies (Phases 0-2). Later phases add FastAPI, Playwright, etc. as they are built.
+# Also install the Tesseract binary: macOS `brew install tesseract`, Debian/Ubuntu `sudo apt install tesseract-ocr`.
 Pillow>=10.0
 PyYAML>=6.0
+numpy>=1.26
+opencv-python-headless>=4.8
+pytesseract>=0.3.10
 pyautogui>=0.9.54
 pyperclip>=1.8.2
 pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
 pyobjc-framework-ApplicationServices>=10.0; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"
+# Optional, macOS only, unverified: pip install pyobjc-framework-Vision   (then set ocr_engine: vision)

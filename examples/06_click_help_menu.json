@@ -1,0 +1,11 @@
+{
+  "goal": "Phase 2 check: read the screen, click 'Help' in the menu bar using a region filter, then close the menu",
+  "steps": [
+    {"type": "read_screen", "description": "OCR the whole screen (see the result in logs/audit.jsonl)"},
+    {"type": "find_text", "text": "Help", "region": [0, 0, 3000, 40], "description": "locate it without clicking"},
+    {"type": "click_text", "text": "Help", "region": [0, 0, 3000, 40], "description": "the region limits the search to the menu bar"},
+    {"type": "wait_until_stable", "stable_for": 0.5, "timeout": 5},
+    {"type": "screenshot", "label": "help_menu_open"},
+    {"type": "press", "key": "escape"}
+  ]
+}

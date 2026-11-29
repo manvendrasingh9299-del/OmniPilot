@@ -3,6 +3,8 @@
 Usage:
     python main.py doctor                    check environment, displays and permissions
     python main.py screenshot [--out FILE]   capture the screen
+    python main.py analyze [--annotate F]    OCR + shapes (+ accessibility with --ax) on the screen
+    python main.py find "text" [--exact]     where would click_text click? (never clicks)
     python main.py run TASK.json             execute a task file (see examples/)
     python main.py stop                      emergency-stop a running task (from another terminal)
     python main.py reset-stop                clear a previous emergency stop
@@ -38,6 +40,15 @@ def _build_parser() -> argparse.ArgumentParser:
     shot = sub.add_parser("screenshot", help="capture the screen")
     shot.add_argument("--out", help="copy the PNG to this path")
     shot.add_argument("--display", type=int, help="display index (default from config)")
+    ana = sub.add_parser("analyze", help="understand the current screen (OCR, shapes, accessibility)")
+    ana.add_argument("--annotate", metavar="PNG", help="save the screenshot with every element boxed")
+    ana.add_argument("--json", action="store_true", help="print the full result as JSON")
+    ana.add_argument("--ax", action="store_true", help="also read the macOS accessibility tree")
+    find = sub.add_parser("find", help="locate text on screen without clicking")
+    find.add_argument("text")
+    find.add_argument("--exact", action="store_true", help="no fuzzy matching")
+    find.add_argument("--annotate", metavar="PNG", help="save the screenshot with the matches highlighted")
+    find.add_argument("--ax", action="store_true", help="also read the macOS accessibility tree")
     run = sub.add_parser("run", help="execute a task file")
     run.add_argument("task_file")
     sub.add_parser("stop", help="trigger the emergency stop via the stop file")
@@ -61,11 +72,23 @@ def _doctor(settings: Settings) -> int:
             needed = settings.backend != "mock" or module in {"PIL", "yaml"}
             line("FAIL" if needed else "WARN", f"cannot import {module} ({exc}); pip install {pip_name}")
             problems += needed
+    for module, pip_name in [("cv2", "opencv-python-headless"), ("numpy", "numpy"), ("pytesseract", "pytesseract")]:
+        try:
+            importlib.import_module(module)
+            line("OK", f"import {module}")
+        except Exception as exc:  # noqa: BLE001
+            line("FAIL", f"cannot import {module} ({exc}); pip install {pip_name}")
+            problems += 1
     try:
         system = build_system(settings)
     except OperatorError as exc:
         line("FAIL", f"backend: {exc}")
         return EXIT_FAILED
+    try:
+        line("OK", f"OCR engine: {system.analyzer.ocr.name} (language {settings.ocr_language})")
+    except OperatorError as exc:
+        line("FAIL", f"OCR: {exc}")
+        problems += 1
     backend = system.backend
     line("OK", f"backend: {backend.name}")
     for issue in backend.check_permissions():
@@ -108,6 +131,62 @@ def _screenshot(settings: Settings, out: str | None, display: int | None) -> int
     return EXIT_OK
 
 
+def _analyze(settings: Settings, args: argparse.Namespace) -> int:
+    import json as jsonlib
+
+    from perception.annotate import annotate
+
+    if args.ax:
+        settings.use_accessibility = True
+    system = build_system(settings)
+    analysis = system.analyzer.analyze()
+    if args.annotate:
+        annotate(analysis).save(args.annotate)
+    if args.json:
+        print(jsonlib.dumps(analysis.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        shot = analysis.screenshot
+        print(f"{shot.image.width}x{shot.image.height}px (scale {shot.scale_x:.2f}) analysed in "
+              f"{analysis.duration_ms:.0f} ms; sources: {', '.join(analysis.sources)}; "
+              f"OCR engine: {system.analyzer.ocr.name}")
+        for note in analysis.notes:
+            print(f"  note: {note}")
+        for e in analysis.elements:
+            print(f"  {e.id:<5} {e.kind:<11} {e.source:<13} {e.confidence:.2f}  "
+                  f"center={e.center}  {e.label[:60]!r}")
+        hint = system.analyzer.loading_hint(analysis)
+        dialog = system.analyzer.find_dialog(analysis)
+        if hint:
+            print(f"  hint: text suggests loading ({hint!r})")
+        if dialog:
+            print(f"  hint: possible dialog at {dialog.bbox} with buttons {list(dialog.buttons)}")
+    if args.annotate:
+        print(f"Annotated screenshot: {args.annotate} (green=accessibility, red=OCR, blue=shapes)")
+    return EXIT_OK
+
+
+def _find(settings: Settings, args: argparse.Namespace) -> int:
+    from perception.annotate import annotate
+
+    if args.ax:
+        settings.use_accessibility = True
+    system = build_system(settings)
+    analysis = system.analyzer.analyze()
+    matches = system.analyzer.find_text(args.text, args.exact, analysis=analysis)
+    if args.annotate:
+        annotate(analysis, matches).save(args.annotate)
+    if not matches:
+        print(f"{args.text!r}: no match")
+        return EXIT_FAILED
+    for i, m in enumerate(matches, start=1):
+        print(f"  #{i} {m.kind:<9} {m.source:<13} conf={m.confidence:.2f} click at {m.center}  {m.label!r}")
+    best = matches[0].confidence
+    tied = [m for m in matches if m.confidence >= best - 0.05]
+    print("click_text would click the match above" if len(tied) == 1 else
+          f"click_text would REFUSE: {len(tied)} equally good matches; add \"nth\"")
+    return EXIT_OK
+
+
 async def _run(settings: Settings, task_file: str) -> int:
     task = Task.from_file(task_file)
     system = build_system(settings, approval_handler=cli_approval_handler)
@@ -143,6 +222,10 @@ def main(argv: list[str] | None = None) -> int:
             return _doctor(settings)
         if args.command == "screenshot":
             return _screenshot(settings, args.out, args.display)
+        if args.command == "analyze":
+            return _analyze(settings, args)
+        if args.command == "find":
+            return _find(settings, args)
         if args.command == "run":
             return asyncio.run(_run(settings, args.task_file))
         if args.command == "stop":

@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from adapters import create_backend
+import logging
+
+from adapters.accessibility import AccessibilityProvider, MacAccessibilityProvider
 from adapters.base import DesktopBackend
 from config.settings import Settings
 from core.audit_log import AuditLog
@@ -12,11 +15,27 @@ from core.orchestrator import Orchestrator
 from core.state_manager import StateManager
 from core.task_manager import TaskManager
 from interaction.desktop_controller import DesktopController
+from perception.ocr_engine import create_ocr_engine
+from perception.screen_analyzer import ScreenAnalyzer
 from perception.screenshot import ScreenshotService
 from security.action_validator import ActionValidator
 from security.approval_manager import ApprovalHandler, ApprovalManager
 from security.emergency_stop import EmergencyStop
 from security.permissions import PermissionPolicy
+
+
+log = logging.getLogger(__name__)
+
+
+def _accessibility_for(settings: Settings, backend: DesktopBackend) -> AccessibilityProvider | None:
+    """Create the accessibility provider if enabled and possible; never fatal."""
+    if not settings.use_accessibility or backend.name == "mock":
+        return None
+    try:
+        return MacAccessibilityProvider()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Accessibility disabled: %s", exc)
+        return None
 
 
 @dataclass
@@ -30,6 +49,7 @@ class System:
     state: StateManager
     tasks: TaskManager
     screenshots: ScreenshotService
+    analyzer: ScreenAnalyzer
     controller: DesktopController
     validator: ActionValidator
     approvals: ApprovalManager
@@ -40,6 +60,7 @@ def build_system(
     settings: Settings,
     backend: DesktopBackend | None = None,
     approval_handler: ApprovalHandler | None = None,
+    accessibility: AccessibilityProvider | None = None,
 ) -> System:
     """Wire everything together. Pass ``backend`` to inject a mock in tests."""
     backend = backend or create_backend(settings.backend, failsafe=settings.failsafe)
@@ -48,13 +69,22 @@ def build_system(
     state = StateManager()
     tasks = TaskManager()
     screenshots = ScreenshotService(backend, settings.screenshot_dir)
-    controller = DesktopController(backend, settings, stop, screenshots)
+    analyzer = ScreenAnalyzer(
+        screenshots,
+        ocr_factory=lambda: create_ocr_engine(
+            settings.ocr_engine, settings.ocr_language, settings.ocr_min_confidence),
+        accessibility=accessibility or _accessibility_for(settings, backend),
+        display_index=settings.display_index,
+        match_threshold=settings.text_match_threshold,
+        stop=stop,
+    )
+    controller = DesktopController(backend, settings, stop, screenshots, analyzer)
     validator = ActionValidator(PermissionPolicy.from_settings(settings))
     approvals = ApprovalManager(approval_handler, settings.approval_timeout)
     orchestrator = Orchestrator(
         controller, validator, approvals, stop, audit, state, settings, tasks
     )
     return System(
-        settings, backend, stop, audit, state, tasks, screenshots, controller, validator,
+        settings, backend, stop, audit, state, tasks, screenshots, analyzer, controller, validator,
         approvals, orchestrator,
     )
