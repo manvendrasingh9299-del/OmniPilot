@@ -10,6 +10,31 @@ accessibility-tree access, and `click_text` / `wait_for_text` actions that targe
 visible instead of fixed coordinates. It does **not** yet call an LLM, plan, drive a browser,
 retry, or remember anything. Those are Phases 3-6 below.
 
+## Quick start and updating
+
+**Easiest way to run and test everything:**
+
+```bash
+brew install tesseract            # macOS, once
+./scripts/quickstart.sh           # venv + dependencies + unit tests + doctor + mock dry run
+```
+
+It stops with a clear message if Python is older than 3.11 or Tesseract is missing. After it finishes,
+follow the "try it on your real screen" lines it prints. (`SKIP_TESTS=1` skips the ~35 s test run.)
+
+**Updating a Phase 1 checkout to Phase 2.** Phases are consecutive commits on one `master` branch, so
+there is nothing to merge, only a fast-forward. Either unzip the new project over a fresh folder, or,
+inside your existing Phase 1 folder:
+
+```bash
+git pull --ff-only /path/to/new/autonomous-computer-operator master
+./scripts/quickstart.sh
+```
+
+`--ff-only` refuses to proceed if you have made your own commits, instead of creating a surprise merge.
+If it refuses, use `git pull --no-rebase <path> master` and resolve any conflicts. `git log --oneline`
+should now show the "Document Phase 2" commit on top.
+
 ## What is verified, and what is not
 
 | Area | Status |
