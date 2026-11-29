@@ -25,7 +25,8 @@ class PyAutoGUIBackend(DesktopBackend):
 
     name = "pyautogui"
 
-    def __init__(self, failsafe: bool = True) -> None:
+    def __init__(self, failsafe: bool = True, key_delay: float = 0.1,
+                 paste_restore_delay: float = 0.6) -> None:
         try:
             import pyautogui  # imported lazily: it needs a display and OS permissions
         except Exception as exc:  # noqa: BLE001 - any import-time failure is a backend failure
@@ -37,6 +38,8 @@ class PyAutoGUIBackend(DesktopBackend):
         self._pg.FAILSAFE = failsafe
         self._pg.PAUSE = 0.0
         self._displays: list[DisplayInfo] | None = None
+        self._key_delay = key_delay
+        self._restore_delay = paste_restore_delay
 
     @contextmanager
     def _guard(self) -> Iterator[None]:
@@ -92,24 +95,54 @@ class PyAutoGUIBackend(DesktopBackend):
             if text.isascii():
                 self._pg.write(text, interval=interval)
                 return
-        # PyAutoGUI cannot type non-ASCII characters; paste them instead and restore
-        # whatever was on the clipboard.
+        # PyAutoGUI cannot type non-ASCII characters, so paste them via the clipboard and then
+        # put the user's clipboard back. Two timing details were found on a real Mac:
+        #  * the shortcut must hold its keys (see hotkey), or Cmd+V degrades to a plain "v";
+        #  * pasting is asynchronous: the target app reads the clipboard some time after the
+        #    keystroke, so restoring it immediately makes the app paste the OLD contents.
         previous = self.get_clipboard()
         try:
             self.set_clipboard(text)
+            self._wait_for_clipboard(text)
             modifier = "command" if sys.platform == "darwin" else "ctrl"
             self.hotkey([modifier, "v"])
-            time.sleep(0.15)
+            time.sleep(self._restore_delay)
         finally:
             self.set_clipboard(previous)
+
+    def _wait_for_clipboard(self, text: str) -> None:
+        """Wait (up to ~1 s) until the clipboard really holds ``text``; never paste anything else."""
+        for _ in range(50):
+            if self.get_clipboard() == text:
+                return
+            time.sleep(0.02)
+        raise BackendError("The clipboard did not accept the text; refusing to paste something else")
 
     def press(self, key: str) -> None:
         with self._guard():
             self._pg.press(key)
 
     def hotkey(self, keys: Sequence[str]) -> None:
-        with self._guard():
-            self._pg.hotkey(*keys)
+        """Press a shortcut, holding each key for ``key_delay`` seconds.
+
+        macOS tends to ignore a modifier that is pressed and released in the same instant,
+        which turned Cmd+V into a plain "v". Keys are always released, even on failure, so a
+        modifier can never be left stuck down.
+        """
+        pressed: list[str] = []
+        try:
+            with self._guard():
+                for key in keys:
+                    self._pg.keyDown(key)
+                    pressed.append(key)
+                    time.sleep(self._key_delay)
+        finally:
+            for key in reversed(pressed):
+                try:
+                    self._pg.keyUp(key)
+                except Exception:  # noqa: BLE001 - keep releasing the rest
+                    pass
+                time.sleep(self._key_delay)
 
     # -- clipboard -----------------------------------------------------
     def _pyperclip(self) -> Any:

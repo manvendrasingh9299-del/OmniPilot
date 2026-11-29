@@ -63,7 +63,8 @@ def build_system(
     accessibility: AccessibilityProvider | None = None,
 ) -> System:
     """Wire everything together. Pass ``backend`` to inject a mock in tests."""
-    backend = backend or create_backend(settings.backend, failsafe=settings.failsafe)
+    backend = backend or create_backend(
+        settings.backend, settings.failsafe, settings.key_delay, settings.clipboard_restore_delay)
     stop = EmergencyStop(settings.stop_file)
     audit = AuditLog(settings.audit_log_path)
     state = StateManager()

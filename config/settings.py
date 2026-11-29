@@ -19,7 +19,7 @@ OCR_ENGINES = {"auto", "tesseract", "vision"}
 _KINDS = {
     "backend": "str", "display_index": "int", "logs_dir": "path",
     "screenshot_dir": "path", "audit_log_path": "path", "stop_file": "path",
-    "action_delay": "float", "move_duration": "float", "type_interval": "float",
+    "action_delay": "float", "move_duration": "float", "type_interval": "float", "key_delay": "float", "clipboard_restore_delay": "float",
     "approval_timeout": "float", "failsafe": "bool", "screenshot_after": "str",
     "allowed_apps": "list", "allowed_directories": "list",
     "extra_destructive_hotkeys": "hotkeys", "extra_restricted_patterns": "list",
@@ -80,6 +80,8 @@ class Settings:
     action_delay: float = 0.3
     move_duration: float = 0.2
     type_interval: float = 0.02
+    key_delay: float = 0.1
+    clipboard_restore_delay: float = 0.6
     approval_timeout: float = 300.0
     failsafe: bool = True
     screenshot_after: str = "on_error"
@@ -100,13 +102,16 @@ class Settings:
         self.stop_file = _as_path(self.stop_file or self.logs_dir / "STOP")
         try:
             self.display_index = int(self.display_index)
-            for name in ("action_delay", "move_duration", "type_interval", "approval_timeout"):
+            for name in ("action_delay", "move_duration", "type_interval", "approval_timeout", "key_delay", "clipboard_restore_delay"):
                 setattr(self, name, float(getattr(self, name)))
         except (TypeError, ValueError) as exc:
             raise ConfigError(f"Invalid numeric setting: {exc}") from exc
-        for name in ("action_delay", "move_duration", "type_interval", "approval_timeout"):
+        for name in ("action_delay", "move_duration", "type_interval", "approval_timeout",
+                     "key_delay", "clipboard_restore_delay"):
             if getattr(self, name) < 0:
                 raise ConfigError(f"{name} must be >= 0")
+        if self.key_delay > 1 or self.clipboard_restore_delay > 5:
+            raise ConfigError("key_delay must be <= 1 and clipboard_restore_delay <= 5 seconds")
         if self.display_index < 0:
             raise ConfigError("display_index must be >= 0")
         if self.backend not in BACKENDS:

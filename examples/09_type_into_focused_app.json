@@ -1,0 +1,8 @@
+{
+  "goal": "Typing test: type into whichever app is focused after an 8 second pause",
+  "steps": [
+    {"type": "wait", "seconds": 8, "description": "switch to a blank TextEdit document now"},
+    {"type": "type_text", "text": "Hello from the Autonomous Computer Operator! Café ✓"},
+    {"type": "screenshot", "label": "typed"}
+  ]
+}

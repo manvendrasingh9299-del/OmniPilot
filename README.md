@@ -54,14 +54,15 @@ should now show the "Document Phase 2" commit on top.
 | Accessibility traversal and conversion logic | Tested with a fake client |
 | Change detection, `wait_until_stable`, `wait_for_text` | Tested |
 | CLI (`doctor`, `screenshot`, `analyze`, `find`, `run`, `stop`, `reset-stop`) | Tested on the mock backend |
-| **Anything touching the real desktop**: PyAutoGUI/macOS backends, real clicks and typing, permission checks, frontmost app | **Written, NOT verified on a Mac** (Phase 1 checklist below) |
-| **macOS accessibility client (`PyObjCAXClient`) and Apple Vision OCR** | **Written, NOT verified on a Mac. Both are off by default** (`use_accessibility: false`, `ocr_engine: auto` picks Tesseract) |
+| **Real Mac, confirmed by running it** | Permissions and `doctor`; screen capture at Retina scale; OCR positions on a real VS Code screen (annotated image checked); `find_text`; real pointer movement; the approval prompt (yes path); emergency stop with Ctrl+C; the app allowlist denying input while another app is in front; frontmost-app detection; plain ASCII typing; Cmd+V paste in the typing diagnostic |
+| **Real Mac, fixed but NOT yet re-tested** | Non-ASCII typing (`Café ✓`) typed only "v" at first. Two timing causes are suspected and fixed (shortcut keys now held 0.1 s; clipboard restored 0.6 s after a paste), pinned by simulated-macOS tests. Re-run `examples/09_type_into_focused_app.json` to confirm |
+| **Not yet confirmed on a Mac** | A `click_text` visibly toggling its target; stop via `python main.py stop` from a second terminal and via the mouse-corner fail-safe; the macOS accessibility client and Apple Vision OCR (both off by default) |
 | LLM planning, browser automation, retries, memory, API, dashboard | Not built yet |
 
 Known limits: shape detection and dialog detection are heuristics tuned on synthetic screens;
 a phrase must sit on one OCR line; OCR cannot read text that is tiny, stylised or low-contrast;
 `loading_hint` is keyword-based and cannot see spinners; only the primary display works on real
-hardware; the frontmost-app lookup (needed for `allowed_apps`) exists only on macOS; no global
+hardware; after a non-ASCII paste only a *text* clipboard is restored (an image on the clipboard is lost), and a slow app may need a larger `clipboard_restore_delay`; the frontmost-app lookup (needed for `allowed_apps`) exists only on macOS; no global
 stop hotkey yet.
 
 Performance (sandbox, synthetic 2880x1800 screen): a full analysis takes about 0.5-1.1 s; a repeat
@@ -212,7 +213,7 @@ OS-specific code lives only in `adapters/`; everything else is testable with `Mo
 python -m unittest discover -s tests -t .
 ```
 
-That is 174 tests in about 35 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
+That is 186 tests in about 40 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
 `pytest`. Safety-critical behaviours (post-approval re-verification, label approval, exact-match rule for short
 words, ambiguity refusal, no reading of text-field values) were mutation-checked: each was deliberately broken
 and a test failed.

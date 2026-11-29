@@ -10,6 +10,8 @@ display_index: 0           # monitor used for screenshots (only 0 supported in P
 action_delay: 0.3          # seconds to pause between actions
 move_duration: 0.2         # seconds a mouse move takes
 type_interval: 0.02        # seconds between typed characters
+key_delay: 0.1             # seconds each key of a shortcut is held (0.1 verified on a Mac; 0 breaks Cmd+V)
+clipboard_restore_delay: 0.6  # seconds to wait after a paste before restoring your clipboard (slow apps need longer)
 approval_timeout: 300      # seconds to wait for a human before treating approval as denied
 
 # Safety
