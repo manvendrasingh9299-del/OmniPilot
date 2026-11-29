@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 
@@ -14,8 +15,16 @@ from security.permissions import PermissionPolicy
 INPUT_ACTIONS = frozenset({
     ActionType.MOVE, ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.RIGHT_CLICK,
     ActionType.DRAG, ActionType.SCROLL, ActionType.TYPE_TEXT, ActionType.PRESS,
-    ActionType.HOTKEY,
+    ActionType.HOTKEY, ActionType.CLICK_TEXT,
 })
+
+# Words on the thing about to be clicked that make a click consequential. Spec: human
+# approval before purchases, payments, sending messages and destructive operations.
+SENSITIVE_LABELS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("purchase", re.compile(r"\b(buy|purchase|pay|payment|checkout|check out|place (your )?order|subscribe|donate)\b", re.I)),
+    ("send_message", re.compile(r"\b(send|post|publish|tweet|submit|reply all)\b", re.I)),
+    ("destructive", re.compile(r"\b(delete|remove|erase|discard|uninstall|wipe|format|empty trash|clear (all|history|data))\b", re.I)),
+)
 
 
 class Decision(str, Enum):
@@ -42,8 +51,15 @@ class ActionValidator:
     def __init__(self, policy: PermissionPolicy) -> None:
         self.policy = policy
 
-    def validate(self, action: Action, active_window: WindowInfo | None = None) -> ValidationResult:
-        """Decide whether ``action`` may run, needs approval, or is denied outright."""
+    def validate(
+        self, action: Action, active_window: WindowInfo | None = None, target_label: str | None = None,
+    ) -> ValidationResult:
+        """Decide whether ``action`` may run, needs approval, or is denied outright.
+
+        ``target_label`` is the visible text of the element a ``click_text`` resolved to;
+        consequential labels (Buy, Pay, Send, Delete...) require approval even if the
+        task never said so.
+        """
         # 1. App allowlist (hard deny). Unknown frontmost app == deny.
         if self.policy.allowed_apps and action.type in INPUT_ACTIONS:
             if active_window is None:
@@ -66,6 +82,18 @@ class ActionValidator:
                 f"Action is marked as risky: {action.risk.value}",
                 f"risk_{action.risk.value}",
             )
+
+        # 2b. Consequential click targets, judged by what is actually on the element.
+        if action.type is ActionType.CLICK_TEXT:
+            text = f"{action.params['text']} {target_label or ''}"
+            for category, pattern in SENSITIVE_LABELS:
+                if pattern.search(text):
+                    return ValidationResult(
+                        Decision.NEEDS_APPROVAL,
+                        f"Click target {target_label or action.params['text']!r} looks like a "
+                        f"{category.replace('_', ' ')} action",
+                        f"target_{category}",
+                    )
 
         # 3. Destructive shortcuts.
         if action.type is ActionType.HOTKEY:
