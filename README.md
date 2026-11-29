@@ -4,34 +4,47 @@ An AI-driven computer operator: it observes the screen, controls the mouse and k
 (in later phases) plans, self-corrects and automates browsers and desktop apps, with safety
 gates built in from the start.
 
-**Current status: Phase 0 + Phase 1 (foundation).** The system can execute a validated list
-of desktop actions safely, with approvals, an audit log and an emergency stop. It does **not**
-yet understand the screen (OCR), call an LLM, drive a browser, retry or plan. Those are
-Phases 2-6 below.
+**Current status: Phases 0-2.** The system executes validated desktop actions safely (approvals,
+audit log, emergency stop) and **understands the screen**: OCR, control detection, optional
+accessibility-tree access, and `click_text` / `wait_for_text` actions that target what is
+visible instead of fixed coordinates. It does **not** yet call an LLM, plan, drive a browser,
+retry, or remember anything. Those are Phases 3-6 below.
 
 ## What is verified, and what is not
 
 | Area | Status |
 |---|---|
-| Action model and strict validation, key normalisation | Tested (automated, mock backend) |
-| Settings (YAML < `.env` < environment) | Tested |
-| Screenshot capture, Retina/fractional-scale and multi-display coordinate mapping | Tested against the mock backend |
-| Mouse / keyboard / clipboard logic, bounds checking | Tested against the mock backend |
-| Security policy: approvals, destructive shortcuts, risky terminal text, app allowlist (fails closed), path allowlist (resists `..` and symlinks), secret redaction | Tested |
-| Orchestrator: success, failure + evidence screenshot, approvals, audit log | Tested |
-| Emergency stop (programmatic, stop file; during waits, between actions and while awaiting a human) | Tested |
-| CLI (`doctor`, `screenshot`, `run`, `stop`, `reset-stop`) | Tested on the mock backend |
-| **PyAutoGUI backend, macOS backend (frontmost app, permission checks), real screenshots, real clicks/typing, non-ASCII typing via paste, mouse-corner fail-safe** | **Written, NOT yet verified on a real desktop.** Use the checklist below. |
-| OCR, UI detection, LLM planning, browser automation, retries, memory, API, dashboard | Not built yet |
+| Action model, strict validation, key normalisation, settings | Tested (automated) |
+| Screenshot capture, Retina/fractional-scale and multi-display coordinate mapping | Tested on the mock backend |
+| Mouse / keyboard / clipboard logic, bounds checking | Tested on the mock backend |
+| Security: approvals (fail closed), destructive shortcuts, risky terminal text, app allowlist (fails closed), path allowlist, secret redaction | Tested |
+| **Label-aware approval**: `click_text` on Buy / Pay / Send / Submit / Delete-style targets needs approval, and the target is re-verified after approval so the screen cannot change under you | Tested, with mutation checks |
+| Orchestrator, audit log, emergency stop (also while waiting on a human or on `wait_for_text`) | Tested |
+| **OCR (Tesseract)**, fuzzy phrase matching, per-control OCR for text on coloured buttons | Tested with real Tesseract on synthetic screens (light and dark) |
+| **Shape detection (OpenCV)**: buttons, text fields, checkboxes, panels | Tested on synthetic screens at 1x/2x. **Heuristic: real apps will be messier** |
+| Dialog detection, loading-text hint | Tested on synthetic screens; heuristic, see limits |
+| Accessibility traversal and conversion logic | Tested with a fake client |
+| Change detection, `wait_until_stable`, `wait_for_text` | Tested |
+| CLI (`doctor`, `screenshot`, `analyze`, `find`, `run`, `stop`, `reset-stop`) | Tested on the mock backend |
+| **Anything touching the real desktop**: PyAutoGUI/macOS backends, real clicks and typing, permission checks, frontmost app | **Written, NOT verified on a Mac** (Phase 1 checklist below) |
+| **macOS accessibility client (`PyObjCAXClient`) and Apple Vision OCR** | **Written, NOT verified on a Mac. Both are off by default** (`use_accessibility: false`, `ocr_engine: auto` picks Tesseract) |
+| LLM planning, browser automation, retries, memory, API, dashboard | Not built yet |
 
-Known limits in this phase: only the primary display is supported on real hardware; the
-frontmost-app lookup (needed for `allowed_apps`) exists only on macOS; there is no global
-hotkey for the emergency stop yet (see "Emergency stop" for what exists).
+Known limits: shape detection and dialog detection are heuristics tuned on synthetic screens;
+a phrase must sit on one OCR line; OCR cannot read text that is tiny, stylised or low-contrast;
+`loading_hint` is keyword-based and cannot see spinners; only the primary display works on real
+hardware; the frontmost-app lookup (needed for `allowed_apps`) exists only on macOS; no global
+stop hotkey yet.
+
+Performance (sandbox, synthetic 2880x1800 screen): a full analysis takes about 0.5-1.1 s; a repeat
+on an unchanged screen is cached (~0.04 s). Real screens have far more text and controls, so expect
+slower; measure with `python main.py analyze`.
 
 ## Install (macOS, Apple Silicon)
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate     # Python 3.11+
+brew install tesseract                                  # OCR engine
+python3 -m venv .venv && source .venv/bin/activate      # Python 3.11+
 pip install -r requirements.txt
 cp .env.example .env                                    # optional
 python main.py doctor
@@ -40,112 +53,146 @@ python main.py doctor
 macOS requires two permissions for the app that launches Python (Terminal, iTerm, VS Code...):
 **Privacy & Security -> Screen & System Audio Recording** and **Accessibility**. Without them,
 screenshots are blank and clicks/typing are silently ignored. `doctor` checks both. Restart
-the terminal after granting.
-
-Windows/Linux: `pip install -r requirements.txt` (Linux also needs `xclip` or `xsel` for the
-clipboard and an X11 session). These platforms are untested so far.
+the terminal after granting. Linux: `sudo apt install tesseract-ocr xclip` plus an X11 session.
+Windows/Linux are untested so far.
 
 ## Use
 
 ```bash
-python main.py doctor                         # environment, displays, permissions
-python main.py screenshot --out shot.png      # capture the screen
+python main.py doctor                         # environment, OCR engine, displays, permissions
+python main.py analyze --annotate seen.png    # what does the operator see? (green=accessibility, red=OCR, blue=shapes)
+python main.py find "Settings" --annotate f.png   # where would click_text click? (never clicks)
 python main.py --backend mock run examples/01_mouse_and_screenshot.json   # dry run, touches nothing
 python main.py run examples/01_mouse_and_screenshot.json                  # real desktop
 python main.py stop                           # emergency stop, from a second terminal
-python main.py reset-stop
 ```
 
-A task file is JSON: `{"goal": "...", "steps": [{"type": "click", "x": 100, "y": 200}, ...]}`.
-Coordinates are **logical points** (what macOS reports, not Retina pixels). Supported step types:
-`move`, `click`, `double_click`, `right_click`, `drag`, `scroll`, `type_text`, `press`, `hotkey`,
-`wait`, `screenshot`, `get_clipboard`, `set_clipboard`. Unknown types, missing/extra parameters and
-wrong value types are rejected before anything runs. Any step may carry `"risk"` set to
-`destructive`, `purchase`, `payment` or `send_message` to force a human approval, and
-`"sensitive": true` on text steps so the text never appears in logs.
+A task file is JSON: `{"goal": "...", "steps": [{"type": "click_text", "text": "Sign in"}, ...]}`.
+Coordinates are **logical points** (what macOS reports, not Retina pixels).
+
+| Step type | Purpose |
+|---|---|
+| `move`, `click`, `double_click`, `right_click`, `drag`, `scroll` | mouse, by coordinates |
+| `type_text`, `press`, `hotkey` | keyboard |
+| `set_clipboard`, `get_clipboard`, `wait`, `screenshot` | utilities |
+| `read_screen` | OCR the screen, returns all text |
+| `find_text` | locate text; no input is sent |
+| `click_text` | click the visible control or text; options `exact`, `nth`, `button`, `region` |
+| `wait_for_text` | wait until text appears (or `"gone": true` disappears); OCR runs only when the screen changed |
+| `wait_until_stable` | wait until the screen stops changing |
+
+`click_text` never guesses: no match fails the step; several equally good matches fail it too and
+tell you the positions, so you add `"nth": 2` (1-based, reading order) or a `"region": [left, top,
+width, height]` (logical points). Matching ignores case and punctuation; words of 5+ letters tolerate
+small OCR errors, shorter words (e.g. "Save" vs "Saved") must match exactly; `"exact": true` disables
+fuzziness. Any step may carry `"risk"` (`destructive`, `purchase`, `payment`, `send_message`) to force
+approval, and text steps `"sensitive": true` to keep the text out of logs.
+
+How the target is found, in order: accessibility tree (if enabled) -> OCR + shape detection. If a match
+sits inside a detected button, the click goes to the button's centre. Browser DOM and a vision model
+join this chain in Phases 3-4.
 
 ## Safety model
 
 Every action goes through `security/action_validator.py` before it runs:
 
-- **Allowlist (deny):** if `allowed_apps` is set, input actions run only while an allowed app is
-  frontmost. If the frontmost app cannot be determined, the action is denied.
-- **Approval required:** declared risk classes, destructive shortcuts (Cmd+Q, Cmd+Delete,
-  Alt+F4, force quit...) and typed text that looks like a dangerous terminal command
-  (`rm -rf`, `sudo`, `curl | sh`, ...). Approvals fail closed: no handler, timeout, error or anything
-  other than an explicit "yes" means *denied*.
-- **Secrets:** typed/copied text is scrubbed (API keys, tokens, private keys, `password=...`) in
-  all logs, and `"sensitive": true` hides it completely. The audit log (`logs/audit.jsonl`) records
-  every decision, action, duration and error. No credentials are stored.
-- **Paths:** `PermissionPolicy.is_path_allowed` is deny-by-default and resolves `..` and symlinks.
-  No file-touching action exists yet; it is in place for Phase 4.
+- **Allowlist (deny):** if `allowed_apps` is set, input actions (including `click_text`) run only while an
+  allowed app is frontmost; an unknown frontmost app means deny. Screen *reading* is not restricted.
+- **Approval required:** declared risk classes; destructive shortcuts (Cmd+Q, Cmd+Delete, Alt+F4...); typed
+  text that looks like a dangerous terminal command (`rm -rf`, `sudo`, `curl | sh`...); and **`click_text`
+  targets whose label says Buy / Pay / Checkout / Subscribe / Send / Post / Submit / Delete / Remove /
+  Erase...** Approvals fail closed (no handler, timeout, error, or anything other than "yes" = denied) and
+  an emergency stop interrupts a pending approval.
+- **No stale approvals:** after a `click_text` is approved, the target is looked up again; if it moved,
+  the step fails instead of clicking somewhere the human did not approve.
+- **Secrets:** typed/copied text is scrubbed in all logs (API keys, tokens, private keys, `password=...`);
+  `"sensitive": true` hides it completely. Accessibility never reads the *value* of text fields.
+  **Note:** `read_screen` output and OCR labels are screen content: they are pattern-redacted and truncated
+  in `logs/audit.jsonl`, but pattern redaction cannot catch every private thing on a screen. Treat the
+  logs and `logs/screenshots/` as sensitive.
+- **Paths:** `PermissionPolicy.is_path_allowed` is deny-by-default and resolves `..` and symlinks (used
+  from Phase 4, when file actions arrive).
 - **Not bypassed:** the operator never works around authentication, CAPTCHAs or access controls.
 
-Honest limits: the validator judges actions, not intent. Detecting that a click means "Buy now" needs
-the planner (Phase 3), which will set `risk` automatically. Until then, mark such steps yourself.
+Honest limit: the label rules are keyword-based. A "Confirm" button that completes a purchase will not
+trigger them; the planner (Phase 3) will reason about intent and set `risk` itself.
 
 ### Emergency stop
 
-Checked before every action, inside every wait, and while waiting for a human approval. Triggers:
-`Ctrl+C` in the running terminal; `python main.py stop` from another terminal (stop file);
-throwing the mouse into a screen corner (PyAutoGUI fail-safe, on by default). The stop is sticky:
-`run` refuses to start until `python main.py reset-stop`. A global keyboard hotkey and an API
-endpoint come in Phase 6.
+Checked before every action, inside every wait (including `wait_for_text` and `wait_until_stable`), and
+while waiting for a human approval. Triggers: `Ctrl+C` in the running terminal; `python main.py stop`
+from another terminal (stop file); throwing the mouse into a screen corner (PyAutoGUI fail-safe). It is
+sticky: `run` refuses to start until `python main.py reset-stop`.
 
-## Verify on your Mac (Phase 1 exit checklist)
+## Verify on your Mac
 
-Run in order and report anything that deviates:
+### Phase 1 (real input, still outstanding)
+1. `python main.py doctor` -> all `OK`; display scale `2.0` on a Retina screen.
+2. `python main.py screenshot --out shot.png` -> shows your real desktop (blank = Screen Recording not granted).
+3. `examples/01_mouse_and_screenshot.json` -> the pointer traces a square.
+4. `examples/05_click_accuracy_apple_menu.json` -> the Apple menu opens, then closes.
+5. `examples/02_textedit_hello.json` -> TextEdit opens and the line (including `Café ✓`) is typed.
+6. `examples/03_approval_demo.json` -> prompt appears; `n` leaves the pointer alone.
+7. Emergency stop with `examples/04_long_wait_for_stop_test.json`: Ctrl+C; `python main.py stop` from a
+   second terminal; mouse into a corner. The final move to (500, 500) must never happen.
 
-1. `python main.py doctor` -> every line `OK`; display scale should read `2.0` on a Retina screen.
-2. `python main.py screenshot --out shot.png` -> open it: it must show your real desktop, not blank
-   or wallpaper-only (blank means Screen Recording is not granted).
-3. `python main.py run examples/01_mouse_and_screenshot.json` -> the pointer traces a square.
-4. `python main.py run examples/05_click_accuracy_apple_menu.json` -> the Apple menu opens, then closes.
-5. `python main.py run examples/02_textedit_hello.json` -> TextEdit opens and the line (including
-   `Café ✓`) is typed. This exercises the paste path for non-ASCII text.
-6. `python main.py run examples/03_approval_demo.json` -> prompt appears; `n` leaves the pointer alone.
-7. Emergency stop: start `examples/04_long_wait_for_stop_test.json`, then stop it with each of:
-   `Ctrl+C`; `python main.py stop` in a second terminal (then `reset-stop`); the mouse-corner
-   fail-safe. In each case the final move to (500, 500) must never happen.
-8. Check `logs/audit.jsonl` and `logs/screenshots/`.
+### Phase 2 (screen understanding)
+8. Open any app (Finder, System Settings, a browser) and run `python main.py analyze --annotate seen.png`.
+   Open `seen.png`: **do the boxes sit on the real controls and text?** (If they are shifted or scaled,
+   that is the Retina mapping and is the most important thing to report.) Note the analysis time.
+9. Dark mode and light mode: repeat step 8 in both.
+10. `python main.py find "Help" --annotate f.png` (or any visible word): the magenta box and the printed
+    `click at (x, y)` must match where that text really is. Then try a word that appears twice: it must
+    report that it would refuse.
+11. `examples/06_click_help_menu.json` -> the Help menu opens, then closes.
+12. `examples/07_spotlight_with_waiting.json` -> Spotlight opens, TextEdit launches, with no fixed sleeps.
+13. Safety on a harmless page: ask `click_text` for a button labelled "Delete" or "Send" (e.g. in a test
+    document or the Trash dialog, then say `n`): it must ask for approval before anything is clicked.
+14. Optional, unverified: `python main.py analyze --ax --annotate ax.png` (green boxes) after enabling
+    `use_accessibility`; and `pip install pyobjc-framework-Vision` with `OPERATOR_OCR_ENGINE=vision`.
+    Compare against steps 8-10 before relying on either.
+
+Please send back: the annotated image(s), the `analyze` timing, anything that deviated, and
+`logs/audit.jsonl` for any failed run.
 
 ## Project layout
 
 ```
 core/          action model, tasks, orchestrator, audit log, state, composition root
-adapters/      DesktopBackend interface + mock, PyAutoGUI and macOS implementations
-perception/    screenshot capture and coordinate mapping
+adapters/      DesktopBackend + mock/PyAutoGUI/macOS implementations; accessibility provider
+perception/    screenshot, OCR engines, text matcher, shape detector, screen analyzer, waiting, annotate
 interaction/   mouse, keyboard, clipboard, window manager, desktop controller
 security/      permissions, action validator, approvals, emergency stop, redaction
 config/        defaults (default.yaml) and settings loader
 examples/      runnable task files        tests/   automated tests        logs/   runtime output
 ```
 
-OS-specific code lives only in `adapters/`. Everything else talks to `DesktopBackend`, which is
-why the whole system is testable with `MockBackend` and portable by adding an adapter.
+OS-specific code lives only in `adapters/`; everything else is testable with `MockBackend`.
 
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -t .      # 79 tests, no display needed
+python -m unittest discover -s tests -t .      # 174 tests, ~35 s, no display needed (needs the tesseract binary)
 ```
 
-The tests are plain `unittest` and are also collected by `pytest` (`pip install -r requirements-dev.txt`).
+Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
+`pytest`. Safety-critical behaviours (post-approval re-verification, label approval, exact-match rule for short
+words, ambiguity refusal, no reading of text-field values) were mutation-checked: each was deliberately broken
+and a test failed.
 
 ## Configuration
 
-See `config/default.yaml` (documented). Override any key with an `OPERATOR_<KEY>` environment
-variable or `.env`. Note: models here are `dataclasses`; Pydantic will be introduced at the
-LLM and API boundaries in Phases 3 and 6.
+See `config/default.yaml` (documented). Override any key with `OPERATOR_<KEY>` environment variables or
+`.env`. Models are `dataclasses`; Pydantic arrives at the LLM and API boundaries in Phases 3 and 6.
 
 ## Roadmap
 
 | Phase | Scope | State |
 |---|---|---|
-| 0 | Scaffold, config, logging, mock desktop, security skeleton | Done (mock-tested) |
+| 0 | Scaffold, config, logging, mock desktop, security skeleton | Done |
 | 1 | Screenshot, mouse, keyboard, clipboard, task runner, emergency stop | Done in code and mock-tested; **awaiting Mac verification** |
-| 2 | OCR, UI element detection, accessibility (AX) adapter, screen analysis | Next |
-| 3 | Ollama + cloud LLM client, planner, perception -> reasoning -> action -> verification loop | |
+| 2 | OCR, control detection, accessibility adapter, screen analysis, `click_text`, intelligent waiting | Done in code and tested on synthetic screens; **awaiting Mac verification** |
+| 3 | Ollama + cloud LLM client, planner, perception -> reasoning -> action -> verification loop | Next |
 | 4 | Playwright browser engine, app switching, desktop workflows | |
 | 5 | Failure detection, retries, checkpoints, resume | |
 | 6 | SQLite memory, FastAPI + WebSocket API, React dashboard, global stop hotkey | |
