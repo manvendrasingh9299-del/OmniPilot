@@ -14,12 +14,15 @@ retry, or remember anything. Those are Phases 3-6 below.
 
 **Easiest way to run and test everything:**
 
+Run these two commands (macOS; the first is needed only once):
+
 ```bash
-brew install tesseract            # macOS, once
-./scripts/quickstart.sh           # venv + dependencies + unit tests + doctor + mock dry run
+brew install tesseract
+./scripts/quickstart.sh
 ```
 
-It stops with a clear message if Python is older than 3.11 or Tesseract is missing. After it finishes,
+The script creates a virtual environment, installs the dependencies, runs the unit tests and
+`doctor`, then does a dry run on a mock desktop. It stops with a clear message if Python is older than 3.11 or Tesseract is missing. After it finishes,
 follow the "try it on your real screen" lines it prints. (`SKIP_TESTS=1` skips the ~35 s test run.)
 
 **Updating a Phase 1 checkout to Phase 2.** Phases are consecutive commits on one `master` branch, so
@@ -68,12 +71,13 @@ slower; measure with `python main.py analyze`.
 ## Install (macOS, Apple Silicon)
 
 ```bash
-brew install tesseract                                  # OCR engine
-python3 -m venv .venv && source .venv/bin/activate      # Python 3.11+
+brew install tesseract
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env                                    # optional
 python main.py doctor
 ```
+
+Tesseract is the OCR engine; Python 3.11+ is required. Optionally `cp .env.example .env` to customise settings.
 
 macOS requires two permissions for the app that launches Python (Terminal, iTerm, VS Code...):
 **Privacy & Security -> Screen & System Audio Recording** and **Accessibility**. Without them,
@@ -84,13 +88,21 @@ Windows/Linux are untested so far.
 ## Use
 
 ```bash
-python main.py doctor                         # environment, OCR engine, displays, permissions
-python main.py analyze --annotate seen.png    # what does the operator see? (green=accessibility, red=OCR, blue=shapes)
-python main.py find "Settings" --annotate f.png   # where would click_text click? (never clicks)
-python main.py --backend mock run examples/01_mouse_and_screenshot.json   # dry run, touches nothing
-python main.py run examples/01_mouse_and_screenshot.json                  # real desktop
-python main.py stop                           # emergency stop, from a second terminal
+python main.py doctor
+python main.py analyze --annotate seen.png
+python main.py find "Settings" --annotate f.png
+python main.py --backend mock run examples/01_mouse_and_screenshot.json
+python main.py run examples/01_mouse_and_screenshot.json
+python main.py stop
 ```
+
+In order: `doctor` checks the environment, OCR engine, displays and permissions. `analyze` shows what the
+operator sees (in the annotated image green = accessibility, red = OCR, blue = detected shapes). `find`
+shows where `click_text` would click and never clicks. The `--backend mock` run is a dry run that touches
+nothing. The plain `run` uses your real desktop. `stop` is the emergency stop, run from a second terminal.
+
+> **Pasting into the macOS terminal (zsh):** paste commands exactly as shown. zsh does not treat `#` as a
+> comment when pasting, so never add trailing `# ...` notes to a command line.
 
 A task file is JSON: `{"goal": "...", "steps": [{"type": "click_text", "text": "Sign in"}, ...]}`.
 Coordinates are **logical points** (what macOS reports, not Retina pixels).
@@ -197,10 +209,10 @@ OS-specific code lives only in `adapters/`; everything else is testable with `Mo
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -t .      # 174 tests, ~35 s, no display needed (needs the tesseract binary)
+python -m unittest discover -s tests -t .
 ```
 
-Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
+That is 174 tests in about 35 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
 `pytest`. Safety-critical behaviours (post-approval re-verification, label approval, exact-match rule for short
 words, ambiguity refusal, no reading of text-field values) were mutation-checked: each was deliberately broken
 and a test failed.

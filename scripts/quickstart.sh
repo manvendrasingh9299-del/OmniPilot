@@ -41,14 +41,29 @@ say "3/3  Dry run on the mock desktop (touches nothing on your machine)"
 
 cat <<MSG
 
-All automated checks done. Now try it on your REAL screen, in this order:
+All automated checks are done. Now try it on your REAL screen, one command at a time.
+If you used the virtual environment, activate it first:
 
-  source .venv/bin/activate        # if you used the venv
-  python main.py screenshot --out shot.png          # open shot.png: must show your real desktop
-  python main.py run examples/01_mouse_and_screenshot.json   # pointer traces a square
-  python main.py analyze --annotate seen.png        # open seen.png: do the boxes sit on real controls?
-  python main.py find "Help" --annotate found.png   # with any app open
+  source .venv/bin/activate
 
-Full checklist: README.md -> "Verify on your Mac". Stop a running task any time with Ctrl+C,
-or 'python main.py stop' in a second terminal.
+1. Capture the screen, then open shot.png: it must show your real desktop (blank means the Screen
+   Recording permission is missing):
+
+  python main.py screenshot --out shot.png
+
+2. The pointer should trace a square:
+
+  python main.py run examples/01_mouse_and_screenshot.json
+
+3. With any app open, save what the operator sees, then open seen.png and check that the boxes sit on
+   the real controls:
+
+  python main.py analyze --annotate seen.png
+
+4. Find where a word on screen would be clicked (it never clicks):
+
+  python main.py find "Help" --annotate found.png
+
+Full checklist: README.md, section "Verify on your Mac". Stop a running task any time with Ctrl+C, or
+run 'python main.py stop' in a second terminal.
 MSG
