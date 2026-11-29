@@ -62,6 +62,15 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(yaml_text=yaml_text), self.assertRaises(ConfigError):
                 self.load(yaml_text)
 
+    def test_keyboard_timing_settings(self):
+        d = Settings.load(env={}, dotenv_path="/nonexistent")
+        self.assertEqual((d.key_delay, d.clipboard_restore_delay), (0.1, 0.6))
+        s = self.load("", env={"OPERATOR_KEY_DELAY": "0.2", "OPERATOR_CLIPBOARD_RESTORE_DELAY": "1.5"})
+        self.assertEqual((s.key_delay, s.clipboard_restore_delay), (0.2, 1.5))
+        for yaml_text in ("key_delay: -0.1\n", "key_delay: 2\n", "clipboard_restore_delay: 9\n"):
+            with self.subTest(yaml_text=yaml_text), self.assertRaises(ConfigError):
+                self.load(yaml_text)
+
     def test_missing_explicit_config_is_an_error(self):
         with self.assertRaises(ConfigError):
             Settings.load("/nonexistent/config.yaml", env={}, dotenv_path="/nonexistent")

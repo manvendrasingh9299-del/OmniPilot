@@ -1,0 +1,9 @@
+{
+  "goal": "First real click: toggle the Outline section in the VS Code sidebar",
+  "steps": [
+    {"type": "find_text", "text": "OUTLINE", "region": [0, 888, 300, 24]},
+    {"type": "click_text", "text": "OUTLINE", "region": [0, 888, 300, 24]},
+    {"type": "wait_until_stable", "stable_for": 0.5, "timeout": 5},
+    {"type": "screenshot", "label": "after_outline_click"}
+  ]
+}

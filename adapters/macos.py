@@ -10,9 +10,31 @@ NOTE: needs verification on a real Mac (``python main.py doctor``).
 from __future__ import annotations
 
 import subprocess
+import time
+from typing import Any, Sequence
 
 from adapters.base import PermissionIssue, WindowInfo
 from adapters.pyautogui_backend import PyAutoGUIBackend
+from core.errors import BackendError
+
+# Quartz CGEventFlags masks and US-ANSI virtual key codes (the same layout assumption PyAutoGUI makes).
+MODIFIER_FLAGS = {"command": 0x100000, "shift": 0x20000, "option": 0x80000, "alt": 0x80000, "ctrl": 0x40000}
+MODIFIER_KEYCODES = {"command": 55, "shift": 56, "option": 58, "alt": 58, "ctrl": 59}
+KEYCODES = {
+    **dict(zip("asdfhgzxcv", (0, 1, 2, 3, 4, 5, 6, 7, 8, 9))),
+    **dict(zip("bqwertyuiop", (11, 12, 13, 14, 15, 16, 17, 31, 34, 35)[:0] or ())),
+}
+KEYCODES.update({
+    "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35,
+    "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29,
+    "=": 24, "-": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47, "`": 50,
+    "enter": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53, "delete": 117,
+    "home": 115, "pageup": 116, "end": 119, "pagedown": 121,
+    "left": 123, "right": 124, "down": 125, "up": 126,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
+    "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+})
 
 _FRONT_WINDOW_SCRIPT = """
 tell application "System Events"
@@ -41,6 +63,48 @@ class MacOSBackend(PyAutoGUIBackend):
     """PyAutoGUI backend plus macOS-specific awareness."""
 
     name = "macos"
+    _quartz: Any = None   # tests inject a fake; None means "import Quartz on first use"
+
+    def _load_quartz(self) -> Any:
+        if self._quartz is None:
+            try:
+                import Quartz  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise BackendError("pyobjc-framework-Quartz is required for shortcuts on macOS") from exc
+            self._quartz = Quartz
+        return self._quartz
+
+    def hotkey(self, keys: Sequence[str]) -> None:
+        """Press a shortcut with the modifier flags set on the key events themselves.
+
+        PyAutoGUI presses Command and the letter as separate events; some macOS/Python
+        combinations then deliver a bare letter (Cmd+V typed a "v"). Setting the flags on
+        every event, the way macOS expects, avoids that. Anything this table cannot express
+        (several non-modifier keys, unknown keys) falls back to PyAutoGUI.
+        """
+        mods = [k for k in keys if k in MODIFIER_FLAGS]
+        main = [k for k in keys if k not in MODIFIER_FLAGS]
+        if len(main) != 1 or main[0] not in KEYCODES:
+            super().hotkey(keys)
+            return
+        q = self._load_quartz()
+
+        def post(code: int, down: bool, flags: int) -> None:
+            event = q.CGEventCreateKeyboardEvent(None, code, down)
+            q.CGEventSetFlags(event, flags)
+            q.CGEventPost(q.kCGHIDEventTap, event)
+            time.sleep(0.02)
+
+        flags = 0
+        for m in mods:
+            flags |= MODIFIER_FLAGS[m]
+            post(MODIFIER_KEYCODES[m], True, flags)
+        code = KEYCODES[main[0]]
+        post(code, True, flags)
+        post(code, False, flags)
+        for m in reversed(mods):
+            flags &= ~MODIFIER_FLAGS[m]
+            post(MODIFIER_KEYCODES[m], False, flags)
 
     def active_window(self) -> WindowInfo | None:
         try:
