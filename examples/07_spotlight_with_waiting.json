@@ -1,0 +1,12 @@
+{
+  "goal": "Phase 2 check: drive Spotlight by waiting for what appears on screen instead of fixed sleeps",
+  "steps": [
+    {"type": "hotkey", "keys": ["command", "space"]},
+    {"type": "wait_until_stable", "stable_for": 0.4, "timeout": 5},
+    {"type": "type_text", "text": "TextEdit"},
+    {"type": "wait_for_text", "text": "TextEdit", "timeout": 10, "description": "wait for the Spotlight result"},
+    {"type": "press", "key": "enter"},
+    {"type": "wait_until_stable", "stable_for": 1.0, "timeout": 10},
+    {"type": "screenshot", "label": "textedit_opened"}
+  ]
+}

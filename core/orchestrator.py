@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Awaitable
 
 from adapters.base import WindowInfo
+from core.actions import ActionResult, ActionType
 from config.settings import Settings
 from core.audit_log import AuditLog
 from core.errors import (
@@ -97,7 +98,11 @@ class Orchestrator:
         step.attempts += 1
 
         window = await self._active_window() if self.validator.policy.allowed_apps else None
-        verdict = self.validator.validate(action, window)
+        # click_text is resolved FIRST so the safety check can judge the real target.
+        target = None
+        if action.type is ActionType.CLICK_TEXT:
+            target = await asyncio.to_thread(self.controller.resolve_target, action)
+        verdict = self.validator.validate(action, window, target.label if target else None)
         if verdict.decision is Decision.DENY:
             self.audit.record(
                 "action_denied", task_id=task.id, step=index, action=action.loggable(),
@@ -122,10 +127,24 @@ class Orchestrator:
             )
             if not approved:
                 raise ApprovalDeniedError(f"Approval denied: {verdict.reason}")
+            if target is not None:
+                # The screen may have changed while a human was deciding: re-resolve and
+                # require the SAME target, so approval always applies to what gets clicked.
+                again = await asyncio.to_thread(self.controller.resolve_target, action)
+                if abs(again.center[0] - target.center[0]) > 5 or abs(again.center[1] - target.center[1]) > 5:
+                    raise ActionError(
+                        f"The screen changed while waiting for approval: {action.params['text']!r} "
+                        f"moved from {target.center} to {again.center}")
+                target = again
 
         self.state.update(last_action=action.summary())
         started = time.perf_counter()
-        result = await asyncio.to_thread(self.controller.execute, action)
+        if target is not None:
+            started_click = time.perf_counter()
+            data = await asyncio.to_thread(self.controller.click_resolved, target, dict(action.params))
+            result = ActionResult(True, data, (time.perf_counter() - started_click) * 1000)
+        else:
+            result = await asyncio.to_thread(self.controller.execute, action)
         sensitive = bool(action.params.get("sensitive"))
         step.status, step.finished_at = TaskStatus.COMPLETED, time.time()
         step.result = result.loggable(sensitive)

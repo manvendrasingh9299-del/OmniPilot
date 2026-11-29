@@ -8,6 +8,9 @@ from typing import Any, Callable
 from adapters.base import DesktopBackend
 from config.settings import Settings
 from core.actions import Action, ActionResult, ActionType
+from core.errors import ActionError
+from perception.elements import UIElement
+from perception.screen_analyzer import ScreenAnalyzer
 from interaction.clipboard import Clipboard
 from interaction.keyboard import Keyboard
 from interaction.mouse import Mouse
@@ -25,8 +28,10 @@ class DesktopController:
         settings: Settings,
         stop: EmergencyStop | None = None,
         screenshots: ScreenshotService | None = None,
+        analyzer: ScreenAnalyzer | None = None,
     ) -> None:
         self.backend = backend
+        self.analyzer = analyzer
         self.settings = settings
         self.stop = stop
         self.screenshots = screenshots or ScreenshotService(backend, settings.screenshot_dir)
@@ -50,6 +55,11 @@ class DesktopController:
             ActionType.SCREENSHOT: self._screenshot,
             ActionType.GET_CLIPBOARD: lambda p: {"text": self.clipboard.get()},
             ActionType.SET_CLIPBOARD: lambda p: self.clipboard.set(p["text"]),
+            ActionType.READ_SCREEN: self._read_screen,
+            ActionType.FIND_TEXT: self._find_text,
+            ActionType.CLICK_TEXT: lambda p: self.click_resolved(self.resolve_target_params(p), p),
+            ActionType.WAIT_FOR_TEXT: self._wait_for_text,
+            ActionType.WAIT_UNTIL_STABLE: self._wait_until_stable,
         }
 
     def execute(self, action: Action) -> ActionResult:
@@ -59,6 +69,50 @@ class DesktopController:
         started = time.perf_counter()
         data = self._handlers[action.type](dict(action.params)) or {}
         return ActionResult(True, data, (time.perf_counter() - started) * 1000)
+
+    # -- screen understanding ----------------------------------------
+    def _need_analyzer(self) -> ScreenAnalyzer:
+        if self.analyzer is None:
+            raise ActionError("Screen analysis is not configured for this controller")
+        return self.analyzer
+
+    def resolve_target(self, action: Action) -> UIElement:
+        """Find the single element a ``click_text`` action refers to (does not click)."""
+        return self.resolve_target_params(dict(action.params))
+
+    def resolve_target_params(self, p: dict[str, Any]) -> UIElement:
+        return self._need_analyzer().resolve_text(
+            p["text"], p.get("exact", False), p.get("nth"),
+            tuple(p["region"]) if p.get("region") else None,  # type: ignore[arg-type]
+        )
+
+    def click_resolved(self, target: UIElement, p: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Click exactly ``target`` (so what was validated is what gets clicked)."""
+        x, y = target.center
+        self.mouse.click(x, y, (p or {}).get("button", "left"))
+        return {"target": target.to_dict()}
+
+    def _read_screen(self, p: dict[str, Any]) -> dict[str, Any]:
+        analysis = self._need_analyzer().analyze()
+        return {"text": analysis.text, "lines": len(analysis.lines),
+                "elements": len(analysis.elements), "sources": analysis.sources}
+
+    def _find_text(self, p: dict[str, Any]) -> dict[str, Any]:
+        matches = self._need_analyzer().find_text(
+            p["text"], p.get("exact", False), tuple(p["region"]) if p.get("region") else None)  # type: ignore[arg-type]
+        return {"count": len(matches), "matches": [m.to_dict() for m in matches[:10]]}
+
+    def _wait_for_text(self, p: dict[str, Any]) -> dict[str, Any]:
+        matches = self._need_analyzer().wait_for_text(
+            p["text"], p.get("timeout", 10.0), p.get("gone", False), p.get("exact", False))
+        return {"count": len(matches), "matches": [m.to_dict() for m in matches[:10]]}
+
+    def _wait_until_stable(self, p: dict[str, Any]) -> dict[str, Any]:
+        result = self._need_analyzer().wait_until_stable(
+            p.get("stable_for", 0.8), p.get("timeout", 10.0))
+        if not result.stable:
+            raise ActionError(f"Screen did not settle within {p.get('timeout', 10.0):g}s")
+        return {"elapsed": round(result.elapsed, 2), "polls": result.polls}
 
     def _wait(self, seconds: float) -> None:
         """Sleep, but wake immediately if the emergency stop fires."""

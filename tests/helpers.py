@@ -28,3 +28,64 @@ class SystemTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.backend: MockBackend = self.system.backend  # type: ignore[assignment]
         return self.system
+
+
+# ---------------------------------------------------------------- Phase 2 helpers
+import shutil
+import threading
+
+from perception.ocr_engine import OCREngine, TextLine, TextWord
+
+NEEDS_TESSERACT = unittest.skipUnless(shutil.which("tesseract"), "tesseract binary not installed")
+
+
+def draw_login_screen(b: MockBackend, delete_x: int = 340, background=(236, 236, 236)) -> None:
+    """A synthetic login form with fields, a checkbox and three coloured buttons."""
+    b.fill_screen(background)
+    b.draw_text("Welcome to the Operator", 60, 40, 28)
+    b.draw_text("Username", 60, 120, 16)
+    b.draw_text_field(60, 145, 320, 36, "alice")
+    b.draw_text("Password", 60, 200, 16)
+    b.draw_text_field(60, 225, 320, 36)
+    b.draw_checkbox(60, 290, 18)
+    b.draw_text("Remember me", 90, 290, 16)
+    b.draw_button("Sign in", 60, 340, 120, 40)
+    b.draw_button("Cancel", 200, 340, 120, 40, fill=(120, 120, 120))
+    b.draw_button("Delete account", delete_x, 340, 160, 40, fill=(200, 40, 40))
+
+
+def draw_dialog(b: MockBackend) -> None:
+    """A dimmed screen with a centred modal dialog."""
+    b.fill_screen((70, 70, 74))
+    b.draw_panel(520, 300, 400, 240)
+    b.draw_text("Unsaved changes", 548, 322, 20)
+    b.draw_text("Do you want to keep your work?", 548, 370, 15)
+    b.draw_button("Cancel", 548, 470, 150, 40, fill=(120, 120, 120))
+    b.draw_button("Continue", 730, 470, 150, 40)
+
+
+class FakeOCR(OCREngine):
+    """Deterministic OCR returning canned lines; counts calls."""
+
+    name = "fake"
+
+    def __init__(self, lines: list[tuple[str, tuple[int, int, int, int]]] | None = None) -> None:
+        self.canned = [TextLine(tuple(
+            TextWord(w, (r[0] + i * 40, r[1], 36, r[3]), 95.0) for i, w in enumerate(text.split())))
+            for text, r in (lines or [])]
+        self.calls = 0
+
+    def recognize(self, image):
+        self.calls += 1
+        return list(self.canned)
+
+    def recognize_region(self, image, rect, padding=-4):
+        return []
+
+
+def after(seconds: float, fn) -> threading.Timer:
+    """Run ``fn`` on a background timer (to change the mock screen mid-test)."""
+    t = threading.Timer(seconds, fn)
+    t.daemon = True
+    t.start()
+    return t
