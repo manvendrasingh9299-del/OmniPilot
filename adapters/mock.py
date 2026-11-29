@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from adapters.base import (
     DesktopBackend, DisplayInfo, MouseButton, PermissionIssue, WindowInfo,
@@ -51,14 +51,63 @@ class MockBackend(DesktopBackend):
             [exc or BackendError(f"injected failure in {op}")] * times
         )
 
-    def draw_button(self, label: str, x: int, y: int, w: int, h: int, display: int = 0) -> None:
-        """Draw a labelled rectangle (logical coordinates) onto the virtual screen."""
-        info = self._displays[display]
-        s = info.scale
+    @staticmethod
+    def _font(size_px: int) -> ImageFont.ImageFont:
+        for name in ("DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                     "/System/Library/Fonts/Supplemental/Arial.ttf", "Arial.ttf"):
+            try:
+                return ImageFont.truetype(name, size_px)
+            except OSError:
+                continue
+        return ImageFont.load_default(size=size_px)
+
+    def _px(self, display: int, *values: float) -> list[int]:
+        s = self._displays[display].scale
+        return [round(v * s) for v in values]
+
+    def draw_text(self, text: str, x: int, y: int, size: int = 16,
+                  fill: tuple[int, int, int] = (20, 20, 20), display: int = 0) -> None:
+        """Draw text at a logical position (``size`` in logical points)."""
+        px, py, ps = self._px(display, x, y, size)
+        ImageDraw.Draw(self._canvas(display)).text((px, py), text, fill=fill, font=self._font(ps))
+
+    def draw_button(self, label: str, x: int, y: int, w: int, h: int, display: int = 0,
+                    fill: tuple[int, int, int] = (40, 100, 220)) -> None:
+        """Draw a filled, labelled button (logical coordinates)."""
+        left, top, width, height = self._px(display, x, y, w, h)
         draw = ImageDraw.Draw(self._canvas(display))
-        box = (x * s, y * s, (x + w) * s, (y + h) * s)
-        draw.rectangle(box, fill=(60, 120, 220), outline=(0, 0, 0))
-        draw.text((box[0] + 8, box[1] + 8), label, fill=(255, 255, 255))
+        draw.rounded_rectangle((left, top, left + width, top + height), radius=height // 6, fill=fill)
+        font = self._font(round(height * 0.45))
+        box = draw.textbbox((0, 0), label, font=font)
+        tx = left + (width - (box[2] - box[0])) // 2 - box[0]
+        ty = top + (height - (box[3] - box[1])) // 2 - box[1]
+        draw.text((tx, ty), label, fill=(255, 255, 255), font=font)
+
+    def draw_text_field(self, x: int, y: int, w: int, h: int, text: str = "", display: int = 0) -> None:
+        """Draw a white input box with a dark border and optional text."""
+        left, top, width, height = self._px(display, x, y, w, h)
+        draw = ImageDraw.Draw(self._canvas(display))
+        draw.rectangle((left, top, left + width, top + height), fill=(255, 255, 255), outline=(90, 90, 90), width=2)
+        if text:
+            font = self._font(round(height * 0.5))
+            draw.text((left + height // 4, top + height // 5), text, fill=(30, 30, 30), font=font)
+
+    def draw_checkbox(self, x: int, y: int, size: int = 18, checked: bool = False, display: int = 0) -> None:
+        left, top, side = self._px(display, x, y, size)
+        draw = ImageDraw.Draw(self._canvas(display))
+        draw.rectangle((left, top, left + side, top + side), fill=(255, 255, 255), outline=(90, 90, 90), width=2)
+        if checked:
+            draw.line((left + side // 5, top + side // 2, left + side * 2 // 5, top + side * 4 // 5), fill=(40, 100, 220), width=3)
+            draw.line((left + side * 2 // 5, top + side * 4 // 5, left + side * 4 // 5, top + side // 5), fill=(40, 100, 220), width=3)
+
+    def draw_panel(self, x: int, y: int, w: int, h: int, fill: tuple[int, int, int] = (250, 250, 250),
+                   outline: tuple[int, int, int] = (150, 150, 150), display: int = 0) -> None:
+        left, top, width, height = self._px(display, x, y, w, h)
+        ImageDraw.Draw(self._canvas(display)).rectangle(
+            (left, top, left + width, top + height), fill=fill, outline=outline, width=2)
+
+    def fill_screen(self, color: tuple[int, int, int], display: int = 0) -> None:
+        self._canvas(display).paste(color, (0, 0, *self._canvas(display).size))
 
     def events_of(self, op: str) -> list[tuple[Any, ...]]:
         return [e for e in self.events if e[0] == op]
