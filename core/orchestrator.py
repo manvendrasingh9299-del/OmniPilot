@@ -23,7 +23,7 @@ from core.state_manager import StateManager
 from core.task_manager import Step, Task, TaskManager, TaskStatus
 from security.action_validator import ActionValidator, Decision
 from security.approval_manager import ApprovalManager, ApprovalRequest
-from security.emergency_stop import EmergencyStop
+from security.emergency_stop import CornerWatcher, EmergencyStop
 
 if TYPE_CHECKING:
     from interaction.desktop_controller import DesktopController
@@ -53,6 +53,8 @@ class Orchestrator:
         self.state = state
         self.settings = settings
         self.tasks = tasks or TaskManager()
+        #: Watch for the mouse in a screen corner while a task runs (set by bootstrap).
+        self.watch_corners = False
 
     async def run_task(self, task: Task) -> Task:
         """Execute every step of ``task``; the returned task carries the final status."""
@@ -63,6 +65,7 @@ class Orchestrator:
         self.audit.record("task_started", task_id=task.id, goal=task.goal, steps=len(task.steps))
         started = time.perf_counter()
         current: Step | None = None
+        watcher = self._start_corner_watcher()
         try:
             self.stop.check()
             for index, step in enumerate(task.steps):
@@ -83,6 +86,8 @@ class Orchestrator:
             log.exception("Unexpected error in task %s", task.id)
             await self._fail(task, current, exc)
         finally:
+            if watcher:
+                watcher.close()
             task.finished_at = time.time()
             self.state.update(current_task_id=None)
             self.audit.record(
@@ -91,6 +96,18 @@ class Orchestrator:
                 duration_ms=round((time.perf_counter() - started) * 1000, 1),
             )
         return task
+
+    def _start_corner_watcher(self) -> CornerWatcher | None:
+        if not self.watch_corners:
+            return None
+        try:
+            display = self.controller.backend.displays()[0]
+            return CornerWatcher(
+                self.stop, self.controller.backend.mouse_position, (display.width, display.height)
+            ).start()
+        except Exception as exc:  # noqa: BLE001 - never fail a task because the watcher could not start
+            log.warning("Corner fail-safe watcher not started: %s", exc)
+            return None
 
     async def _run_step(self, task: Task, index: int, step: Step) -> None:
         action = step.action

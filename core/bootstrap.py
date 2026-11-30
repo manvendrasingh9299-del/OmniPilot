@@ -85,6 +85,7 @@ def build_system(
     orchestrator = Orchestrator(
         controller, validator, approvals, stop, audit, state, settings, tasks
     )
+    orchestrator.watch_corners = settings.failsafe and backend.name != "mock"
     return System(
         settings, backend, stop, audit, state, tasks, screenshots, analyzer, controller, validator,
         approvals, orchestrator,
