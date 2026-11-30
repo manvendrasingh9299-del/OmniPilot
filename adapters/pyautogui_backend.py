@@ -43,7 +43,8 @@ class PyAutoGUIBackend(DesktopBackend):
 
     @contextmanager
     def _guard(self) -> Iterator[None]:
-        """Translate PyAutoGUI's fail-safe corner trip into an emergency stop."""
+        """Translate PyAutoGUI's own fail-safe trip into an emergency stop (the orchestrator's
+        CornerWatcher covers all four corners and waits; this is the second layer)."""
         try:
             yield
         except self._pg.FailSafeException as exc:

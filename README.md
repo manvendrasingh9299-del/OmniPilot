@@ -54,9 +54,8 @@ should now show the "Document Phase 2" commit on top.
 | Accessibility traversal and conversion logic | Tested with a fake client |
 | Change detection, `wait_until_stable`, `wait_for_text` | Tested |
 | CLI (`doctor`, `screenshot`, `analyze`, `find`, `run`, `stop`, `reset-stop`) | Tested on the mock backend |
-| **Real Mac, confirmed by running it** | Permissions and `doctor`; screen capture at Retina scale; OCR positions on a real VS Code screen (annotated image checked); `find_text`; real pointer movement; the approval prompt (yes path); emergency stop with Ctrl+C; the app allowlist denying input while another app is in front; frontmost-app detection; plain ASCII typing; Cmd+V paste in the typing diagnostic |
-| **Real Mac, fixed but NOT yet re-tested** | Non-ASCII typing (`Café ✓`) typed only "v" at first. Two timing causes are suspected and fixed (shortcut keys now held 0.1 s; clipboard restored 0.6 s after a paste), pinned by simulated-macOS tests. Re-run `examples/09_type_into_focused_app.json` to confirm |
-| **Not yet confirmed on a Mac** | A `click_text` visibly toggling its target; stop via `python main.py stop` from a second terminal and via the mouse-corner fail-safe; the macOS accessibility client and Apple Vision OCR (both off by default) |
+| **Real Mac, confirmed by running it** | Permissions and `doctor`; screen capture at Retina scale; OCR positions on a real VS Code screen (annotated image checked); `find_text`; real pointer movement; the approval prompt (yes path); emergency stop with Ctrl+C; the app allowlist denying input while another app is in front; frontmost-app detection; plain ASCII typing; **non-ASCII typing (`Café ✓`) into TextEdit** after the shortcut/clipboard timing fix |
+| **Not yet confirmed on a Mac** | A `click_text` visibly toggling its target; stop via `python main.py stop` from a second terminal; the **new corner watcher** (any of the four corners, even mid-wait); clipboard restore after a paste; the macOS accessibility client and Apple Vision OCR (both off by default) |
 | LLM planning, browser automation, retries, memory, API, dashboard | Not built yet |
 
 Known limits: shape detection and dialog detection are heuristics tuned on synthetic screens;
@@ -159,7 +158,7 @@ trigger them; the planner (Phase 3) will reason about intent and set `risk` itse
 
 Checked before every action, inside every wait (including `wait_for_text` and `wait_until_stable`), and
 while waiting for a human approval. Triggers: `Ctrl+C` in the running terminal; `python main.py stop`
-from another terminal (stop file); throwing the mouse into a screen corner (PyAutoGUI fail-safe). It is
+from another terminal (stop file); throwing the mouse into any screen corner (a watcher checks the pointer every 50 ms, so this works even during a `wait`; PyAutoGUI's own fail-safe is a second layer that only fires at the next input action). It is
 sticky: `run` refuses to start until `python main.py reset-stop`.
 
 ## Verify on your Mac
@@ -172,7 +171,7 @@ sticky: `run` refuses to start until `python main.py reset-stop`.
 5. `examples/02_textedit_hello.json` -> TextEdit opens and the line (including `Café ✓`) is typed.
 6. `examples/03_approval_demo.json` -> prompt appears; `n` leaves the pointer alone.
 7. Emergency stop with `examples/04_long_wait_for_stop_test.json`: Ctrl+C; `python main.py stop` from a
-   second terminal; mouse into a corner. The final move to (500, 500) must never happen.
+   second terminal; mouse thrown into any screen corner (it must stop immediately, even mid-wait). The final move to (500, 500) must never happen.
 
 ### Phase 2 (screen understanding)
 8. Open any app (Finder, System Settings, a browser) and run `python main.py analyze --annotate seen.png`.
@@ -213,7 +212,7 @@ OS-specific code lives only in `adapters/`; everything else is testable with `Mo
 python -m unittest discover -s tests -t .
 ```
 
-That is 186 tests in about 40 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
+That is 197 tests in about 40 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
 `pytest`. Safety-critical behaviours (post-approval re-verification, label approval, exact-match rule for short
 words, ambiguity refusal, no reading of text-field values) were mutation-checked: each was deliberately broken
 and a test failed.
