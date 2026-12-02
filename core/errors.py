@@ -33,3 +33,11 @@ class ApprovalDeniedError(OperatorError):
 
 class EmergencyStopError(OperatorError):
     """The emergency stop was triggered; execution must halt immediately."""
+
+
+class LLMError(OperatorError):
+    """The language model could not be reached or returned an unusable response."""
+
+
+class DecisionError(OperatorError):
+    """The model kept returning decisions or plans that failed validation."""

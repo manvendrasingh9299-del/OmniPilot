@@ -71,6 +71,35 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(yaml_text=yaml_text), self.assertRaises(ConfigError):
                 self.load(yaml_text)
 
+    def test_llm_settings_defaults_and_overrides(self):
+        d = Settings.load(env={}, dotenv_path="/nonexistent")
+        self.assertEqual((d.llm_provider, d.llm_model, d.llm_use_vision, d.api_key), ("none", "", False, ""))
+        s = self.load("", env={"OPERATOR_LLM_PROVIDER": "ollama", "OPERATOR_LLM_MODEL": "llama3.1",
+                               "OPERATOR_LLM_TIMEOUT": "30", "OPERATOR_AGENT_MAX_STEPS": "5",
+                               "OPERATOR_LLM_USE_VISION": "true"})
+        self.assertEqual((s.llm_provider, s.llm_model, s.llm_timeout, s.agent_max_steps, s.llm_use_vision),
+                         ("ollama", "llama3.1", 30.0, 5, True))
+
+    def test_api_key_comes_from_the_environment_for_the_chosen_provider_only(self):
+        env = {"ANTHROPIC_API_KEY": "ant-key", "OPENAI_API_KEY": "oai-key"}
+        self.assertEqual(self.load("", env={**env, "OPERATOR_LLM_PROVIDER": "anthropic"}).api_key, "ant-key")
+        self.assertEqual(self.load("", env={**env, "OPERATOR_LLM_PROVIDER": "openai"}).api_key, "oai-key")
+        self.assertEqual(self.load("", env=env).api_key, "")                      # provider none: nothing is loaded
+        self.assertEqual(self.load("", env={**env, "OPERATOR_LLM_PROVIDER": "openai", "OPERATOR_LLM_API_KEY": "x"}).api_key, "x")
+        self.assertEqual(self.load("", env={"OPERATOR_LLM_PROVIDER": "anthropic"}, dotenv="ANTHROPIC_API_KEY=from-dotenv\n").api_key, "from-dotenv")
+
+    def test_api_keys_are_refused_in_yaml(self):
+        with self.assertRaisesRegex(ConfigError, "never put API keys"):
+            self.load("api_key: sk-123\n")
+
+    def test_invalid_llm_values(self):
+        for yaml_text in ("llm_provider: gemini\n", "llm_timeout: 0\n", "llm_timeout: 9999\n", "llm_temperature: 3\n",
+                          "llm_max_retries: 9\n", "llm_max_tokens: 1\n", "llm_num_ctx: 10\n", "agent_max_steps: 0\n",
+                          "agent_max_steps: 500\n", "agent_max_failures: 0\n", "agent_max_llm_calls: 0\n",
+                          "agent_max_elements: 3\n", "llm_use_vision: maybe\n"):
+            with self.subTest(yaml_text=yaml_text), self.assertRaises(ConfigError):
+                self.load(yaml_text)
+
     def test_missing_explicit_config_is_an_error(self):
         with self.assertRaises(ConfigError):
             Settings.load("/nonexistent/config.yaml", env={}, dotenv_path="/nonexistent")

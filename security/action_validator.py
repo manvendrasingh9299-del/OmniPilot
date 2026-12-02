@@ -83,15 +83,22 @@ class ActionValidator:
                 f"risk_{action.risk.value}",
             )
 
-        # 2b. Consequential click targets, judged by what is actually on the element.
+        # 2b. Consequential click targets, judged by what is actually on the element. For
+        # coordinate clicks the label is attached by the agent from the observed screen (never
+        # taken from the model), so an unlabeled-looking click cannot slip past this check.
+        label_text: str | None = None
+        shown = ""
         if action.type is ActionType.CLICK_TEXT:
-            text = f"{action.params['text']} {target_label or ''}"
+            label_text = f"{action.params['text']} {target_label or ''}"
+            shown = target_label or action.params["text"]
+        elif action.type in {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.RIGHT_CLICK}:
+            label_text = shown = action.params.get("label") or None
+        if label_text:
             for category, pattern in SENSITIVE_LABELS:
-                if pattern.search(text):
+                if pattern.search(label_text):
                     return ValidationResult(
                         Decision.NEEDS_APPROVAL,
-                        f"Click target {target_label or action.params['text']!r} looks like a "
-                        f"{category.replace('_', ' ')} action",
+                        f"Click target {shown!r} looks like a {category.replace('_', ' ')} action",
                         f"target_{category}",
                     )
 

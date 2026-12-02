@@ -15,6 +15,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BACKENDS = {"auto", "mock", "pyautogui"}
 SCREENSHOT_MODES = {"never", "on_error", "always"}
 OCR_ENGINES = {"auto", "tesseract", "vision"}
+LLM_PROVIDERS = {"none", "ollama", "anthropic", "openai"}
+KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 
 _KINDS = {
     "backend": "str", "display_index": "int", "logs_dir": "path",
@@ -25,6 +27,10 @@ _KINDS = {
     "extra_destructive_hotkeys": "hotkeys", "extra_restricted_patterns": "list",
     "ocr_engine": "str", "ocr_language": "str", "ocr_min_confidence": "float",
     "text_match_threshold": "float", "use_accessibility": "bool",
+    "llm_provider": "str", "llm_model": "str", "llm_base_url": "str", "llm_timeout": "float",
+    "llm_max_tokens": "int", "llm_temperature": "float", "llm_max_retries": "int",
+    "llm_num_ctx": "int", "llm_use_vision": "bool", "agent_max_steps": "int",
+    "agent_max_failures": "int", "agent_max_llm_calls": "int", "agent_max_elements": "int",
 }
 
 
@@ -94,6 +100,21 @@ class Settings:
     ocr_min_confidence: float = 40.0
     text_match_threshold: float = 0.8
     use_accessibility: bool = False
+    llm_provider: str = "none"
+    llm_model: str = ""
+    llm_base_url: str = ""
+    llm_timeout: float = 120.0
+    llm_max_tokens: int = 1024
+    llm_temperature: float = 0.0
+    llm_max_retries: int = 2
+    llm_num_ctx: int = 8192
+    llm_use_vision: bool = False
+    agent_max_steps: int = 25
+    agent_max_failures: int = 3
+    agent_max_llm_calls: int = 60
+    agent_max_elements: int = 80
+    #: Never read from YAML; comes from the environment / .env only, and is hidden from repr().
+    api_key: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         self.logs_dir = _as_path(self.logs_dir)
@@ -133,6 +154,36 @@ class Settings:
             raise ConfigError(f"Invalid numeric setting: {exc}") from exc
         if not 0 <= self.ocr_min_confidence <= 100:
             raise ConfigError("ocr_min_confidence must be between 0 and 100")
+        if self.llm_provider not in LLM_PROVIDERS:
+            raise ConfigError(f"llm_provider must be one of {sorted(LLM_PROVIDERS)}, got {self.llm_provider!r}")
+        try:
+            self.llm_timeout = float(self.llm_timeout)
+            self.llm_temperature = float(self.llm_temperature)
+            for name in ("llm_max_tokens", "llm_max_retries", "llm_num_ctx", "agent_max_steps",
+                         "agent_max_failures", "agent_max_llm_calls", "agent_max_elements"):
+                setattr(self, name, int(getattr(self, name)))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"Invalid numeric setting: {exc}") from exc
+        if not 1 <= self.llm_timeout <= 600:
+            raise ConfigError("llm_timeout must be between 1 and 600 seconds")
+        if not 0 <= self.llm_temperature <= 2:
+            raise ConfigError("llm_temperature must be between 0 and 2")
+        if not 0 <= self.llm_max_retries <= 5:
+            raise ConfigError("llm_max_retries must be between 0 and 5")
+        if not 16 <= self.llm_max_tokens <= 32000:
+            raise ConfigError("llm_max_tokens must be between 16 and 32000")
+        if not 1024 <= self.llm_num_ctx <= 262144:
+            raise ConfigError("llm_num_ctx must be between 1024 and 262144")
+        if not 1 <= self.agent_max_steps <= 200:
+            raise ConfigError("agent_max_steps must be between 1 and 200")
+        if not 1 <= self.agent_max_failures <= 20:
+            raise ConfigError("agent_max_failures must be between 1 and 20")
+        if not 1 <= self.agent_max_llm_calls <= 1000:
+            raise ConfigError("agent_max_llm_calls must be between 1 and 1000")
+        if not 10 <= self.agent_max_elements <= 500:
+            raise ConfigError("agent_max_elements must be between 10 and 500")
+        if not isinstance(self.llm_use_vision, bool):
+            raise ConfigError("llm_use_vision must be true or false")
         if not 0.5 <= self.text_match_threshold <= 1.0:
             raise ConfigError("text_match_threshold must be between 0.5 and 1.0")
 
@@ -159,6 +210,10 @@ class Settings:
             unknown = set(loaded) - {f.name for f in fields(cls)}
             if unknown:
                 raise ConfigError(f"{yaml_path}: unknown setting(s): {', '.join(sorted(unknown))}")
+            if "api_key" in loaded:
+                raise ConfigError(
+                    f"{yaml_path}: never put API keys in a config file; set ANTHROPIC_API_KEY / "
+                    "OPENAI_API_KEY (or OPERATOR_LLM_API_KEY) in the environment or .env")
             data.update(loaded)
         elif config_path:
             raise ConfigError(f"Config file not found: {yaml_path}")
@@ -167,4 +222,8 @@ class Settings:
             key = f"OPERATOR_{name.upper()}"
             if key in merged_env:
                 data[name] = _coerce_env(name, merged_env[key])
+        provider = data.get("llm_provider", "none")
+        key = merged_env.get("OPERATOR_LLM_API_KEY") or merged_env.get(KEY_ENV.get(provider, ""), "")
+        if key:
+            data["api_key"] = key
         return cls(**data)

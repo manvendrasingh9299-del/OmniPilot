@@ -58,9 +58,9 @@ class Risk(str, Enum):
 # (required params, optional params) -> param name -> kind
 _SPECS: dict[ActionType, tuple[dict[str, str], dict[str, str]]] = {
     ActionType.MOVE: ({"x": "int", "y": "int"}, {"duration": "number"}),
-    ActionType.CLICK: ({"x": "int", "y": "int"}, {"button": "button"}),
-    ActionType.DOUBLE_CLICK: ({"x": "int", "y": "int"}, {}),
-    ActionType.RIGHT_CLICK: ({"x": "int", "y": "int"}, {}),
+    ActionType.CLICK: ({"x": "int", "y": "int"}, {"button": "button", "label": "str"}),
+    ActionType.DOUBLE_CLICK: ({"x": "int", "y": "int"}, {"label": "str"}),
+    ActionType.RIGHT_CLICK: ({"x": "int", "y": "int"}, {"label": "str"}),
     ActionType.DRAG: (
         {"x": "int", "y": "int", "to_x": "int", "to_y": "int"},
         {"duration": "number", "button": "button"},
@@ -199,6 +199,8 @@ class Action:
         out = self.to_dict()
         if "text" in out:
             out["text"] = describe_text(out["text"], bool(self.params.get("sensitive")))
+        if "label" in out:
+            out["label"] = describe_text(out["label"])
         return out
 
     def summary(self) -> str:
