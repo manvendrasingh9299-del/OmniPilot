@@ -30,3 +30,19 @@ ocr_language: eng          # Tesseract language code(s), e.g. "eng+deu"
 ocr_min_confidence: 40     # drop OCR words below this confidence (0-100)
 text_match_threshold: 0.8  # fuzzy match strictness for words of 5+ letters (0.5-1.0; shorter words must match exactly)
 use_accessibility: false   # read the macOS accessibility tree first (unverified; check with `analyze --ax`)
+
+# Language model (Phase 3). Default "none": nothing is ever sent anywhere.
+# API keys are NEVER read from this file: use ANTHROPIC_API_KEY / OPENAI_API_KEY in the environment or .env.
+llm_provider: none         # none | ollama (local) | anthropic | openai (or any OpenAI-compatible server via llm_base_url)
+llm_model: ""              # required for ollama and openai, e.g. "llama3.1"; anthropic defaults to claude-sonnet-5-5
+llm_base_url: ""           # empty = provider default (ollama: http://localhost:11434)
+llm_timeout: 120           # seconds per request
+llm_max_tokens: 1024       # reply budget per request
+llm_temperature: 0.0
+llm_max_retries: 2         # retries on 429 / 5xx / network errors, with backoff
+llm_num_ctx: 8192          # ollama context window in tokens (its default is small and silently truncates prompts)
+llm_use_vision: false      # also send a screenshot to the model (cloud providers then receive your screen as an image)
+agent_max_steps: 25        # actions per agent run
+agent_max_failures: 3      # consecutive failed actions before giving up
+agent_max_llm_calls: 60    # model requests per agent run (a cost and runaway limit)
+agent_max_elements: 80     # screen elements described to the model per step

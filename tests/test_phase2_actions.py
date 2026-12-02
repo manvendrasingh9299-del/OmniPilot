@@ -61,6 +61,19 @@ class LabelSafetyTests(unittest.TestCase):
         self.assertIs(self.decide("Sending options", "Sending options").decision, Decision.ALLOW)  # not "send"
         self.assertIs(self.decide("Payment methods", "x").decision, Decision.NEEDS_APPROVAL)       # conservative
 
+    def test_coordinate_clicks_are_judged_by_their_attached_label(self):
+        for kind in ("click", "double_click", "right_click"):
+            risky = Action.from_dict({"type": kind, "x": 5, "y": 5, "label": "Delete account"})
+            self.assertIs(self.v.validate(risky).decision, Decision.NEEDS_APPROVAL, kind)
+            self.assertEqual(self.v.validate(risky).category, "target_destructive")
+            safe = Action.from_dict({"type": kind, "x": 5, "y": 5, "label": "Cancel"})
+            self.assertIs(self.v.validate(safe).decision, Decision.ALLOW, kind)
+        self.assertIs(self.v.validate(Action.from_dict({"type": "click", "x": 5, "y": 5})).decision, Decision.ALLOW)
+
+    def test_label_is_scrubbed_in_logs(self):
+        a = Action.from_dict({"type": "click", "x": 1, "y": 1, "label": "token=abc123 Save"})
+        self.assertNotIn("abc123", str(a.loggable()))
+
     def test_allowlist_applies_to_click_text(self):
         from adapters.base import WindowInfo
         v = ActionValidator(PermissionPolicy.build(allowed_apps=["Safari"]))
