@@ -89,3 +89,38 @@ def after(seconds: float, fn) -> threading.Timer:
     t.daemon = True
     t.start()
     return t
+
+
+# ---------------------------------------------------------------- Phase 3 helpers
+import json as _json
+
+from intelligence.llm_client import ChatMessage, LLMClient, LLMResponse
+
+
+class ScriptedLLM(LLMClient):
+    """A deterministic stand-in model. Each reply is a string, a dict (JSON-encoded) or a
+    callable ``(system, messages) -> str | dict``. The last reply repeats if the script runs out."""
+
+    provider = "scripted"
+
+    def __init__(self, replies, model="scripted-1"):
+        super().__init__(model, "http://localhost:0")
+        self.replies = list(replies)
+        self.calls: list[tuple[str, list[ChatMessage]]] = []
+
+    def complete(self, system, messages, json_mode=True):
+        self.calls.append((system, list(messages)))
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if callable(reply):
+            reply = reply(system, messages)
+        text = reply if isinstance(reply, str) else _json.dumps(reply)
+        return LLMResponse(text, self.model, 10, 5, 1.0)
+
+
+PLAN = {"subtasks": [{"description": "Do the thing"}]}
+
+
+def decide(thought="thinking", status="continue", action=None, **extra):
+    d = {"thought": thought, "status": status, "action": action}
+    d.update(extra)
+    return d
