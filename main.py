@@ -5,6 +5,9 @@ Usage:
     python main.py screenshot [--out FILE]   capture the screen
     python main.py analyze [--annotate F]    OCR + shapes (+ accessibility with --ax) on the screen
     python main.py find "text" [--exact]     where would click_text click? (never clicks)
+    python main.py llm-check                 verify the configured language model works
+    python main.py plan "goal"               show how the model would break a goal into steps
+    python main.py agent "goal"              let the model operate the computer toward a goal
     python main.py run TASK.json             execute a task file (see examples/)
     python main.py stop                      emergency-stop a running task (from another terminal)
     python main.py reset-stop                clear a previous emergency stop
@@ -14,19 +17,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import importlib
+import os
 import shutil
 import signal
 import sys
 
-from config.settings import Settings
+from config.settings import KEY_ENV, Settings
 from core.bootstrap import build_system
 from core.errors import OperatorError
 from core.logging_setup import setup_logging
 from core.task_manager import Task, TaskStatus
 from security.approval_manager import cli_approval_handler
 
-EXIT_OK, EXIT_FAILED, EXIT_BAD_INPUT, EXIT_STOPPED = 0, 1, 2, 3
+EXIT_OK, EXIT_FAILED, EXIT_BAD_INPUT, EXIT_STOPPED, EXIT_NEEDS_INPUT = 0, 1, 2, 3, 4
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -35,6 +40,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="path to a YAML config file")
     parser.add_argument("--backend", choices=["auto", "mock", "pyautogui"],
                         help="override the configured backend (use 'mock' for a dry run)")
+    parser.add_argument("--provider", choices=["none", "ollama", "anthropic", "openai"],
+                        help="override llm_provider for this run")
+    parser.add_argument("--model", help="override llm_model for this run")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="check environment, displays and permissions")
     shot = sub.add_parser("screenshot", help="capture the screen")
@@ -49,6 +57,13 @@ def _build_parser() -> argparse.ArgumentParser:
     find.add_argument("--exact", action="store_true", help="no fuzzy matching")
     find.add_argument("--annotate", metavar="PNG", help="save the screenshot with the matches highlighted")
     find.add_argument("--ax", action="store_true", help="also read the macOS accessibility tree")
+    sub.add_parser("llm-check", help="verify the language model configuration")
+    plan = sub.add_parser("plan", help="show a plan for a goal (no actions are taken)")
+    plan.add_argument("goal")
+    plan.add_argument("--no-screen", action="store_true", help="plan without looking at the screen")
+    agent = sub.add_parser("agent", help="let the language model operate the computer toward a goal")
+    agent.add_argument("goal")
+    agent.add_argument("--max-steps", type=int, help="override agent_max_steps")
     run = sub.add_parser("run", help="execute a task file")
     run.add_argument("task_file")
     sub.add_parser("stop", help="trigger the emergency stop via the stop file")
@@ -114,6 +129,16 @@ def _doctor(settings: Settings) -> int:
     except OSError as exc:
         line("FAIL", f"logs directory not writable: {exc}")
         problems += 1
+    if settings.llm_provider == "none":
+        line("OK", "language model: not configured (plan/agent disabled; nothing is sent anywhere)")
+    else:
+        try:
+            from intelligence.llm_client import create_llm_client
+
+            line("OK", f"language model: {create_llm_client(settings).check(deep=False)}")
+        except OperatorError as exc:
+            line("FAIL", f"language model: {exc}")
+            problems += 1
     if settings.stop_file.exists():
         line("WARN", f"stop file present ({settings.stop_file}); run `python main.py reset-stop`")
     print("\nAll checks passed." if not problems else f"\n{problems} problem(s) found.")
@@ -187,6 +212,77 @@ def _find(settings: Settings, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _llm_client(settings: Settings):
+    """Create the configured model client and print what will be sent where."""
+    from urllib.parse import urlparse
+
+    from intelligence.llm_client import LOOPBACK, create_llm_client
+
+    client = create_llm_client(settings)
+    host = urlparse(client.base_url).hostname or ""
+    print(f"Language model: {client.provider}/{client.model}")
+    if host not in LOOPBACK:
+        sent = "text read from your screen" + (" and screenshots" if settings.llm_use_vision else "")
+        print(f"Note: {sent} is sent to {host} (secrets are pattern-scrubbed from text, not from images).")
+    return client
+
+
+def _llm_check(settings: Settings) -> int:
+    from intelligence.llm_client import create_llm_client
+
+    client = create_llm_client(settings)
+    print(client.check())
+    return EXIT_OK
+
+
+def _plan(settings: Settings, args: argparse.Namespace) -> int:
+    from core.planner import Planner
+    from intelligence.reasoning import build_observation_text
+
+    client = _llm_client(settings)
+    observation = ""
+    if not args.no_screen:
+        system = build_system(settings)
+        analysis = system.analyzer.analyze()
+        observation = build_observation_text(analysis, system.controller.windows.active_window(), settings.agent_max_elements)
+    plan, calls = Planner(client).plan(args.goal, observation)
+    print(f"Plan ({calls} model call(s); nothing was executed):")
+    print(plan.render())
+    return EXIT_OK
+
+
+async def _agent(settings: Settings, goal: str) -> int:
+    from core.agent import build_agent
+
+    system = build_system(settings, approval_handler=cli_approval_handler)
+    if system.stop.is_set:
+        print(f"Emergency stop is active ({system.stop.reason}). "
+              "Run `python main.py reset-stop` first.", file=sys.stderr)
+        return EXIT_STOPPED
+    client = _llm_client(settings)
+    agent = build_agent(system, client)
+    try:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGINT, lambda: system.stop.trigger("Ctrl+C"))
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass
+    print(f"Agent goal: {goal}\n(limits: {settings.agent_max_steps} steps, {settings.agent_max_llm_calls} model calls; "
+          "Ctrl+C stops it; risky actions ask you first)")
+    result = await agent.run(goal)
+    if result.plan:
+        print("\nPlan:\n" + result.plan.render())
+    print()
+    for st in result.steps:
+        extra = f" - {st.detail}" if st.detail else ""
+        check = {True: " [expectation met]", False: " [expectation NOT met]", None: ""}[st.expectation]
+        print(f"  {st.index:>2}. {st.outcome:<8} {st.action}{check}{extra}")
+        if st.thought:
+            print(f"      why: {st.thought[:160]}")
+    print(f"\nResult: {result.status}: {result.message}")
+    print(f"({len(result.steps)} step(s), {result.llm_calls} model call(s), {result.duration_ms / 1000:.1f}s) "
+          f"Audit log: {settings.audit_log_path}")
+    return {"done": EXIT_OK, "stopped": EXIT_STOPPED, "needs_input": EXIT_NEEDS_INPUT}.get(result.status, EXIT_FAILED)
+
+
 async def _run(settings: Settings, task_file: str) -> int:
     task = Task.from_file(task_file)
     system = build_system(settings, approval_handler=cli_approval_handler)
@@ -217,6 +313,16 @@ def main(argv: list[str] | None = None) -> int:
         settings = Settings.load(args.config)
         if args.backend:
             settings.backend = args.backend
+        overrides = {}
+        if args.provider:
+            overrides["llm_provider"] = args.provider
+            overrides["api_key"] = os.environ.get(KEY_ENV.get(args.provider, ""), "") or settings.api_key
+        if args.model:
+            overrides["llm_model"] = args.model
+        if getattr(args, "max_steps", None):
+            overrides["agent_max_steps"] = args.max_steps
+        if overrides:
+            settings = dataclasses.replace(settings, **overrides)
         setup_logging(settings.logs_dir)
         if args.command == "doctor":
             return _doctor(settings)
@@ -226,6 +332,12 @@ def main(argv: list[str] | None = None) -> int:
             return _analyze(settings, args)
         if args.command == "find":
             return _find(settings, args)
+        if args.command == "llm-check":
+            return _llm_check(settings)
+        if args.command == "plan":
+            return _plan(settings, args)
+        if args.command == "agent":
+            return asyncio.run(_agent(settings, args.goal))
         if args.command == "run":
             return asyncio.run(_run(settings, args.task_file))
         if args.command == "stop":
