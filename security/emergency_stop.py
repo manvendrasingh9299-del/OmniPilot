@@ -3,7 +3,8 @@
 Sources that can trigger it:
   * programmatically (``trigger()``): used by the API in Phase 6 and by Ctrl+C handling;
   * a stop file on disk (``python main.py stop`` from another terminal);
-  * PyAutoGUI's fail-safe (mouse thrown into a screen corner), translated by the backend.
+  * the mouse thrown into any screen corner, noticed by :class:`CornerWatcher` within ~50 ms
+    (even during a wait), plus PyAutoGUI's own fail-safe translated by the backend.
 
 The orchestrator and the desktop controller call :meth:`check` before every action and
 inside every wait, so a stop takes effect within ~50 ms between actions.
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from typing import Callable
 
 from core.errors import EmergencyStopError
 
@@ -53,3 +55,50 @@ class EmergencyStop:
         self._reason = ""
         if self._stop_file and self._stop_file.exists():
             self._stop_file.unlink()
+
+
+class CornerWatcher:
+    """Triggers the emergency stop when the pointer rests in a corner of the screen.
+
+    PyAutoGUI's built-in fail-safe is only evaluated when the *next* PyAutoGUI call runs, so
+    it cannot interrupt a ``wait`` or OCR polling (and it is documented as covering the
+    top-left corner only). This watcher polls the pointer instead, so a stop is immediate
+    and works for all four corners.
+    """
+
+    def __init__(
+        self, stop: EmergencyStop, position: Callable[[], tuple[int, int]],
+        size: tuple[int, int], interval: float = 0.05,
+    ) -> None:
+        self._stop = stop
+        self._position = position
+        self._size = size
+        self._interval = interval
+        self._quit = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="corner-watcher", daemon=True)
+
+    @staticmethod
+    def in_corner(pos: tuple[float, float], size: tuple[int, int]) -> bool:
+        """True if ``pos`` is on the corner pixel of a ``size`` (width, height) display."""
+        x, y = round(pos[0]), round(pos[1])
+        w, h = size
+        return (x <= 0 or x >= w - 1) and (y <= 0 or y >= h - 1)
+
+    def _run(self) -> None:
+        while not self._quit.wait(self._interval):
+            try:
+                if self.in_corner(self._position(), self._size):
+                    self._stop.trigger("mouse moved to a screen corner (fail-safe)")
+                    return
+            except Exception:  # noqa: BLE001 - a flaky position read must not kill the watcher
+                continue
+
+    def start(self) -> "CornerWatcher":
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        """Stop watching (idempotent)."""
+        self._quit.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)

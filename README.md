@@ -4,11 +4,13 @@ An AI-driven computer operator: it observes the screen, controls the mouse and k
 (in later phases) plans, self-corrects and automates browsers and desktop apps, with safety
 gates built in from the start.
 
-**Current status: Phases 0-2.** The system executes validated desktop actions safely (approvals,
+**Current status: Phases 0-3.** The system executes validated desktop actions safely (approvals,
 audit log, emergency stop) and **understands the screen**: OCR, control detection, optional
 accessibility-tree access, and `click_text` / `wait_for_text` actions that target what is
-visible instead of fixed coordinates. It does **not** yet call an LLM, plan, drive a browser,
-retry, or remember anything. Those are Phases 3-6 below.
+visible instead of fixed coordinates. With a language model configured it can also **plan a goal in plain English and operate the
+computer toward it** (`python main.py agent "..."`), one validated, approval-gated step at a time.
+It does **not** yet drive a browser by DOM, retry smartly, checkpoint/resume, or remember anything
+between runs. Those are Phases 4-6 below.
 
 ## Quick start and updating
 
@@ -54,10 +56,13 @@ should now show the "Document Phase 2" commit on top.
 | Accessibility traversal and conversion logic | Tested with a fake client |
 | Change detection, `wait_until_stable`, `wait_for_text` | Tested |
 | CLI (`doctor`, `screenshot`, `analyze`, `find`, `run`, `stop`, `reset-stop`) | Tested on the mock backend |
-| **Real Mac, confirmed by running it** | Permissions and `doctor`; screen capture at Retina scale; OCR positions on a real VS Code screen (annotated image checked); `find_text`; real pointer movement; the approval prompt (yes path); emergency stop with Ctrl+C; the app allowlist denying input while another app is in front; frontmost-app detection; plain ASCII typing; Cmd+V paste in the typing diagnostic |
-| **Real Mac, fixed but NOT yet re-tested** | Non-ASCII typing (`Café ✓`) typed only "v" at first. Two timing causes are suspected and fixed (shortcut keys now held 0.1 s; clipboard restored 0.6 s after a paste), pinned by simulated-macOS tests. Re-run `examples/09_type_into_focused_app.json` to confirm |
-| **Not yet confirmed on a Mac** | A `click_text` visibly toggling its target; stop via `python main.py stop` from a second terminal and via the mouse-corner fail-safe; the macOS accessibility client and Apple Vision OCR (both off by default) |
-| LLM planning, browser automation, retries, memory, API, dashboard | Not built yet |
+| **Real Mac, confirmed by running it** | Permissions and `doctor`; screen capture at Retina scale; OCR positions on a real VS Code screen (annotated image checked); `find_text`; real pointer movement; the approval prompt (yes path); emergency stop with Ctrl+C; the app allowlist denying input while another app is in front; frontmost-app detection; plain ASCII typing; **non-ASCII typing (`Café ✓`) into TextEdit** after the shortcut/clipboard timing fix |
+| **Not yet confirmed on a Mac** | A `click_text` visibly toggling its target; stop via `python main.py stop` from a second terminal; the **new corner watcher** (any of the four corners, even mid-wait); clipboard restore after a paste; the macOS accessibility client and Apple Vision OCR (both off by default) |
+| **Language-model clients** (Ollama, Anthropic, OpenAI-compatible): request bodies, headers, retries with backoff, timeouts, size cap, API key scrubbed from every error, loopback never proxied | Tested over real HTTP against a **fake server I wrote**. **NOT tested against the real Ollama, Anthropic or OpenAI services.** Request shapes follow each provider's documented API from my knowledge; run `python main.py llm-check` to verify yours |
+| **Decision parsing**: only known action types, strict parameter validation, forbidden actions refused, screen text sanitised and delimited as untrusted data | Tested adversarially |
+| **Planner and agent loop** (observe, decide, act through the normal safety pipeline, verify, feed errors back) | Tested end to end with real OCR on synthetic screens, using a **scripted stand-in model**. How well a *real* model drives it is unknown until you try |
+| **Agent safety**: coordinate clicks are judged by the label the agent finds on the observed screen (the model cannot supply it); a click is skipped if the screen changed since it was observed; a denied action cannot be retried; bounded steps, failures and model calls; stuck detection; emergency stop interrupts a slow model call | Tested, each mutation-checked (the check was deliberately broken and a test failed) |
+| Browser automation, smart retries/checkpoints, memory, API, dashboard | Not built yet |
 
 Known limits: shape detection and dialog detection are heuristics tuned on synthetic screens;
 a phrase must sit on one OCR line; OCR cannot read text that is tiny, stylised or low-contrast;
@@ -130,6 +135,89 @@ How the target is found, in order: accessibility tree (if enabled) -> OCR + shap
 sits inside a detected button, the click goes to the button's centre. Browser DOM and a vision model
 join this chain in Phases 3-4.
 
+## Language model setup and the agent (Phase 3)
+
+Nothing is ever sent to a model unless you configure one: the default is `llm_provider: none`.
+
+**Local (Ollama), nothing leaves your Mac:**
+
+```
+brew install ollama
+ollama serve
+```
+
+In a second terminal pull a model (any chat model you like; bigger models drive the screen better):
+
+```
+ollama pull llama3.1
+```
+
+Then tell the operator which provider and model to use, and check it:
+
+```
+export OPERATOR_LLM_PROVIDER=ollama
+export OPERATOR_LLM_MODEL=llama3.1
+python main.py llm-check
+```
+
+**Cloud (Anthropic or OpenAI):** set the key in the environment or `.env`, never in a config file
+(a config file containing `api_key` is refused):
+
+```
+export ANTHROPIC_API_KEY=your-key-here
+export OPERATOR_LLM_PROVIDER=anthropic
+python main.py llm-check
+```
+
+For OpenAI set `OPENAI_API_KEY`, `OPERATOR_LLM_PROVIDER=openai` and `OPERATOR_LLM_MODEL`. Any
+OpenAI-compatible server (LM Studio, vLLM...) works with `OPERATOR_LLM_BASE_URL`. Settings are in
+`config/default.yaml`; `--provider` and `--model` override them for one run.
+
+**What is sent where.** With a cloud provider, every step sends the goal, the step history, and a *text
+description of your screen* (element labels read by OCR, with API-key and `password=` patterns scrubbed;
+pattern scrubbing cannot catch every private thing). If you also set `llm_use_vision: true` a screenshot
+is sent too, and images cannot be scrubbed at all. The CLI prints this notice before every cloud run. A
+local Ollama model sends nothing off your machine. Prompts and screen text are never written to the audit
+log; decisions are.
+
+```
+python main.py plan "open GitHub and summarise my latest commits" --no-screen
+python main.py agent "In the front TextEdit window, type: Hello from the agent"
+```
+
+`plan` shows the model's breakdown and takes no actions. `agent` runs the loop and prints each step with
+the model's stated reason. Limits per run come from `agent_max_steps` (25), `agent_max_failures` (3),
+`agent_max_llm_calls` (60). Exit codes: 0 done, 1 failed/limit/stuck, 3 stopped, 4 the model needs your input.
+
+**How a step works.** The agent describes the screen to the model as a numbered element list, the model
+replies with one JSON action, and that reply must parse into a known action with valid parameters or it is
+rejected (one repair attempt, then the run ends). The action then goes through exactly the same validator,
+approval prompts, audit log and emergency stop as a hand-written task. Afterwards the agent re-observes,
+checks any "expect" text the model declared, notes whether the screen changed, and reports failures,
+denials and no-ops back to the model.
+
+**What the model can and cannot do.** It can click (by element id, visible text or, last resort, coordinates),
+type, press keys and shortcuts, scroll, drag and wait. It cannot read or write the clipboard, take screenshots
+itself, or run shell commands. Any model-supplied `label` or `description` is discarded.
+
+### Agent safety, and its limits
+
+- **Screen text is untrusted.** It is passed inside a delimited data block, stripped of control characters
+  and tag look-alikes, and the instructions tell the model never to obey it. This cannot make injection
+  impossible: the real protection is that an obedient or fooled model still hits the gates below.
+- **Risky clicks need a human.** For coordinate and element clicks the agent looks up what is under the
+  pointer on the screen it observed and attaches that label, so Buy / Pay / Send / Submit / Delete-style
+  targets need approval whatever the model claims. Typed terminal commands like `rm -rf` and destructive
+  shortcuts need approval too, and `allowed_apps` still applies.
+- **No blind clicks.** If the screen changed between observation and a coordinate click, the click is skipped.
+- **Denials stick.** A denied action cannot be retried and you are not asked again.
+- **Bounded.** Steps, consecutive failures, model calls, repeated no-ops and wall-clock model timeouts all end
+  the run with an explanation; Ctrl+C, `python main.py stop` and the corner watcher stop it, even while it is
+  waiting for the model.
+- **Honest limits:** label rules are keyword-based (a "Confirm" button that finishes a purchase is not caught);
+  the reason shown with an approval request is the model's own words and is not verified; a click on an element
+  with no readable label can't be judged; the model's plan progress is self-reported. Review approval prompts.
+
 ## Safety model
 
 Every action goes through `security/action_validator.py` before it runs:
@@ -159,7 +247,7 @@ trigger them; the planner (Phase 3) will reason about intent and set `risk` itse
 
 Checked before every action, inside every wait (including `wait_for_text` and `wait_until_stable`), and
 while waiting for a human approval. Triggers: `Ctrl+C` in the running terminal; `python main.py stop`
-from another terminal (stop file); throwing the mouse into a screen corner (PyAutoGUI fail-safe). It is
+from another terminal (stop file); throwing the mouse into any screen corner (a watcher checks the pointer every 50 ms, so this works even during a `wait`; PyAutoGUI's own fail-safe is a second layer that only fires at the next input action). It is
 sticky: `run` refuses to start until `python main.py reset-stop`.
 
 ## Verify on your Mac
@@ -172,7 +260,7 @@ sticky: `run` refuses to start until `python main.py reset-stop`.
 5. `examples/02_textedit_hello.json` -> TextEdit opens and the line (including `Café ✓`) is typed.
 6. `examples/03_approval_demo.json` -> prompt appears; `n` leaves the pointer alone.
 7. Emergency stop with `examples/04_long_wait_for_stop_test.json`: Ctrl+C; `python main.py stop` from a
-   second terminal; mouse into a corner. The final move to (500, 500) must never happen.
+   second terminal; mouse thrown into any screen corner (it must stop immediately, even mid-wait). The final move to (500, 500) must never happen.
 
 ### Phase 2 (screen understanding)
 8. Open any app (Finder, System Settings, a browser) and run `python main.py analyze --annotate seen.png`.
@@ -190,13 +278,25 @@ sticky: `run` refuses to start until `python main.py reset-stop`.
     `use_accessibility`; and `pip install pyobjc-framework-Vision` with `OPERATOR_OCR_ENGINE=vision`.
     Compare against steps 8-10 before relying on either.
 
+### Phase 3 (language model; do these in order)
+15. `python main.py llm-check` -> prints that the model answered. For Ollama it also confirms the model is installed.
+    If it fails, the message says why (not running, wrong model name, bad key).
+16. `python main.py plan "open Finder and find the Downloads folder" --no-screen` -> a short numbered plan, nothing moves.
+17. Open a blank TextEdit document and run `OPERATOR_ALLOWED_APPS=TextEdit python main.py agent "In the front TextEdit window, type: Hello from the agent"`.
+    Click into TextEdit before it starts acting. Watch the steps. Then repeat with the allowlist but VS Code in front: it must
+    refuse to act.
+18. Press Ctrl+C in the middle of an agent run: it must stop within a second or two, even while "thinking".
+19. Judge the quality honestly: did the model choose sensible elements? How long was each step? Small local models often
+    struggle; try a larger one or a cloud model before concluding the design is wrong.
+
 Please send back: the annotated image(s), the `analyze` timing, anything that deviated, and
 `logs/audit.jsonl` for any failed run.
 
 ## Project layout
 
 ```
-core/          action model, tasks, orchestrator, audit log, state, composition root
+core/          action model, tasks, orchestrator, planner, decision engine, agent loop, audit log, composition root
+intelligence/  language-model clients, prompts and decision parsing, screenshot encoding
 adapters/      DesktopBackend + mock/PyAutoGUI/macOS implementations; accessibility provider
 perception/    screenshot, OCR engines, text matcher, shape detector, screen analyzer, waiting, annotate
 interaction/   mouse, keyboard, clipboard, window manager, desktop controller
@@ -213,7 +313,7 @@ OS-specific code lives only in `adapters/`; everything else is testable with `Mo
 python -m unittest discover -s tests -t .
 ```
 
-That is 186 tests in about 40 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
+That is 317 tests in about 100 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
 `pytest`. Safety-critical behaviours (post-approval re-verification, label approval, exact-match rule for short
 words, ambiguity refusal, no reading of text-field values) were mutation-checked: each was deliberately broken
 and a test failed.
@@ -230,8 +330,8 @@ See `config/default.yaml` (documented). Override any key with `OPERATOR_<KEY>` e
 | 0 | Scaffold, config, logging, mock desktop, security skeleton | Done |
 | 1 | Screenshot, mouse, keyboard, clipboard, task runner, emergency stop | Done in code and mock-tested; **awaiting Mac verification** |
 | 2 | OCR, control detection, accessibility adapter, screen analysis, `click_text`, intelligent waiting | Done in code and tested on synthetic screens; **awaiting Mac verification** |
-| 3 | Ollama + cloud LLM client, planner, perception -> reasoning -> action -> verification loop | Next |
-| 4 | Playwright browser engine, app switching, desktop workflows | |
+| 3 | LLM clients (Ollama, Anthropic, OpenAI-compatible), planner, perception -> reasoning -> action -> verification loop | Done in code; tested with a scripted model and fake servers; **awaiting Mac verification with a real model** |
+| 4 | Playwright browser engine (DOM first, vision fallback), app switching, desktop workflows | Next |
 | 5 | Failure detection, retries, checkpoints, resume | |
 | 6 | SQLite memory, FastAPI + WebSocket API, React dashboard, global stop hotkey | |
 | 7 | The 12 end-to-end scenarios, optimisation, full documentation | |

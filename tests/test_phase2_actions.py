@@ -61,6 +61,19 @@ class LabelSafetyTests(unittest.TestCase):
         self.assertIs(self.decide("Sending options", "Sending options").decision, Decision.ALLOW)  # not "send"
         self.assertIs(self.decide("Payment methods", "x").decision, Decision.NEEDS_APPROVAL)       # conservative
 
+    def test_coordinate_clicks_are_judged_by_their_attached_label(self):
+        for kind in ("click", "double_click", "right_click"):
+            risky = Action.from_dict({"type": kind, "x": 5, "y": 5, "label": "Delete account"})
+            self.assertIs(self.v.validate(risky).decision, Decision.NEEDS_APPROVAL, kind)
+            self.assertEqual(self.v.validate(risky).category, "target_destructive")
+            safe = Action.from_dict({"type": kind, "x": 5, "y": 5, "label": "Cancel"})
+            self.assertIs(self.v.validate(safe).decision, Decision.ALLOW, kind)
+        self.assertIs(self.v.validate(Action.from_dict({"type": "click", "x": 5, "y": 5})).decision, Decision.ALLOW)
+
+    def test_label_is_scrubbed_in_logs(self):
+        a = Action.from_dict({"type": "click", "x": 1, "y": 1, "label": "token=abc123 Save"})
+        self.assertNotIn("abc123", str(a.loggable()))
+
     def test_allowlist_applies_to_click_text(self):
         from adapters.base import WindowInfo
         v = ActionValidator(PermissionPolicy.build(allowed_apps=["Safari"]))
@@ -161,6 +174,8 @@ class ClickTextEndToEndTests(SystemTestCase):
     async def test_wait_for_text_only_runs_ocr_when_screen_meaningfully_changes(self):
         # A blinking cursor / clock flips a pixel on every capture, which defeats the exact
         # pixel cache. Change detection must still avoid re-running OCR on every poll.
+        # Deterministic by construction: the awaited text appears on the 6th capture, so the
+        # wait always ends after exactly 6 polls however slow the machine is.
         calls, frame = [], {"n": 0}
         eng = self.sys.analyzer.ocr
         original = eng.recognize
@@ -168,19 +183,18 @@ class ClickTextEndToEndTests(SystemTestCase):
         real_capture = self.backend.capture
 
         def noisy(index=None):
-            img = real_capture(index)
             frame["n"] += 1
-            img.putpixel((5, 5), (frame["n"] % 250, 0, 0))
+            if frame["n"] == 6:
+                self.backend.draw_text("Download complete", 600, 600, 24)   # a real change
+            img = real_capture(index)
+            img.putpixel((5, 5), (frame["n"] % 250, 0, 0))                   # per-poll noise
             return img
         self.backend.capture = noisy
-        await asyncio.wait_for(asyncio.to_thread(self._expect_timeout, "Never", 2), 30)
-        self.assertGreaterEqual(frame["n"], 4)       # several polls happened...
-        self.assertEqual(len(calls), 1)              # ...but OCR ran once
-
-    def _expect_timeout(self, text, timeout):
-        from core.errors import ActionError
-        with self.assertRaises(ActionError):
-            self.sys.analyzer.wait_for_text(text, timeout=timeout, poll=0.3)
+        matches = await asyncio.wait_for(asyncio.to_thread(
+            lambda: self.sys.analyzer.wait_for_text("Download complete", timeout=120, poll=0.05)), 150)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(frame["n"], 6)           # six polls...
+        self.assertEqual(len(calls), 2)           # ...but OCR ran twice: first poll + the real change
 
     async def test_wait_until_stable(self):
         t = await self.sys.orchestrator.run_task(task({"type": "wait_until_stable", "stable_for": 0.3, "timeout": 5}))
