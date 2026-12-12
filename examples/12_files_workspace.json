@@ -1,0 +1,9 @@
+{
+  "goal": "Phase 4 check (needs OPERATOR_ALLOWED_DIRECTORIES=~/operator-workspace): create and list a folder",
+  "steps": [
+    {"type": "make_folder", "path": "~/operator-workspace/demo/inbox"},
+    {"type": "make_folder", "path": "~/operator-workspace/demo/archive"},
+    {"type": "list_dir", "path": "~/operator-workspace/demo"},
+    {"type": "open_path", "path": "~/operator-workspace/demo", "description": "opens the folder in Finder"}
+  ]
+}

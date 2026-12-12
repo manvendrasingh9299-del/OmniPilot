@@ -16,6 +16,7 @@ from typing import Any, Sequence
 from adapters.base import PermissionIssue, WindowInfo
 from adapters.pyautogui_backend import PyAutoGUIBackend
 from core.errors import BackendError
+from core.errors import BackendError
 
 # Quartz CGEventFlags masks and US-ANSI virtual key codes (the same layout assumption PyAutoGUI makes).
 MODIFIER_FLAGS = {"command": 0x100000, "shift": 0x20000, "option": 0x80000, "alt": 0x80000, "ctrl": 0x40000}
@@ -57,6 +58,11 @@ def parse_front_window(output: str) -> WindowInfo | None:
     app, _, title = text.partition("|||")
     app = app.strip()
     return WindowInfo(app_name=app, title=title.strip()) if app else None
+
+
+def parse_app_list(output: str) -> list[str]:
+    """Parse AppleScript's ``Finder, Safari, Notes`` list output."""
+    return [name.strip() for name in output.strip().split(", ") if name.strip()]
 
 
 class MacOSBackend(PyAutoGUIBackend):
@@ -117,6 +123,25 @@ class MacOSBackend(PyAutoGUIBackend):
         if proc.returncode != 0:
             return None
         return parse_front_window(proc.stdout)
+
+    def open_app(self, name: str) -> None:
+        """``open -a`` launches the app or brings it to the front (arguments as a list, no shell)."""
+        try:
+            proc = subprocess.run(["open", "-a", name], capture_output=True, text=True, timeout=20, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BackendError(f"Could not open {name!r}: {exc}") from None
+        if proc.returncode != 0:
+            raise BackendError(f"Could not open {name!r}: {proc.stderr.strip()[:200] or 'application not found'}")
+
+    def list_apps(self) -> list[str]:
+        script = 'tell application "System Events" to get name of (processes where background only is false)'
+        try:
+            proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BackendError(f"Could not list applications: {exc}") from None
+        if proc.returncode != 0:
+            raise BackendError(f"Could not list applications: {proc.stderr.strip()[:200]}")
+        return parse_app_list(proc.stdout)
 
     def check_permissions(self) -> list[PermissionIssue]:
         issues: list[PermissionIssue] = []

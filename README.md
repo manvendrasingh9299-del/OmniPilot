@@ -4,13 +4,14 @@ An AI-driven computer operator: it observes the screen, controls the mouse and k
 (in later phases) plans, self-corrects and automates browsers and desktop apps, with safety
 gates built in from the start.
 
-**Current status: Phases 0-3.** The system executes validated desktop actions safely (approvals,
+**Current status: Phases 0-4.** The system executes validated desktop actions safely (approvals,
 audit log, emergency stop) and **understands the screen**: OCR, control detection, optional
 accessibility-tree access, and `click_text` / `wait_for_text` actions that target what is
 visible instead of fixed coordinates. With a language model configured it can also **plan a goal in plain English and operate the
 computer toward it** (`python main.py agent "..."`), one validated, approval-gated step at a time.
-It does **not** yet drive a browser by DOM, retry smartly, checkpoint/resume, or remember anything
-between runs. Those are Phases 4-6 below.
+It can also drive a **web browser through the page's DOM** (with a screen-based fallback), switch
+applications, and organise files in folders you permit. It does **not** yet retry smartly,
+checkpoint/resume, or remember anything between runs. Those are Phases 5-6 below.
 
 ## Quick start and updating
 
@@ -62,7 +63,13 @@ should now show the "Document Phase 2" commit on top.
 | **Decision parsing**: only known action types, strict parameter validation, forbidden actions refused, screen text sanitised and delimited as untrusted data | Tested adversarially |
 | **Planner and agent loop** (observe, decide, act through the normal safety pipeline, verify, feed errors back) | Tested end to end with real OCR on synthetic screens, using a **scripted stand-in model**. How well a *real* model drives it is unknown until you try |
 | **Agent safety**: coordinate clicks are judged by the label the agent finds on the observed screen (the model cannot supply it); a click is skipped if the screen changed since it was observed; a denied action cannot be retried; bounded steps, failures and model calls; stuck detection; emergency stop interrupts a slow model call | Tested, each mutation-checked (the check was deliberately broken and a test failed) |
-| Browser automation, smart retries/checkpoints, memory, API, dashboard | Not built yet |
+| **Browser engine** on a real Chromium and a local test site: navigation and HTTP/network errors, DOM element listing (hidden, clipped and off-screen elements handled), click/fill/press/read/tabs/wait/back, downloads, dialogs, popups, cookies and POST bodies, many-thread use, session lifecycle | Tested against a real Chromium |
+| **URL policy** (http/https only, no embedded credentials, optional domain allowlist, private/loopback/link-local/CGNAT blocked including numeric disguises, DNS-resolved private addresses, **every redirect hop re-checked inside the browser**) | Tested |
+| **Browser safety through the orchestrator**: a POST form or password-bearing form can't be submitted without approval; secret fields are never filled; the page is re-checked after approval; stop interrupts waits; downloads can't escape their folder or be executables; page text and secrets stay out of logs | Tested with a real browser, each property mutation-checked |
+| **Files** (list / make folder / move / open; never delete, never overwrite, allowed folders only, `..` and symlinks resolved, executables never opened) and **apps** (open / switch, allowlist enforced, names can't smuggle paths or shell syntax) | Tested |
+| **Agent in the browser**: DOM-first observation with a screen fallback; the agent attaches the page's own label so a page that changes mid-thought cannot redirect a click; hidden text never reaches the model; extracted text is fed back as untrusted data | Tested with a scripted model |
+| **On a real Mac**: Playwright's Chromium launching headed, `open -a`, `open path`, the real app list | **Written, NOT yet verified on a Mac** (Phase 4 checklist below) |
+| Smart retries/checkpoints, memory, API, dashboard | Not built yet |
 
 Known limits: shape detection and dialog detection are heuristics tuned on synthetic screens;
 a phrase must sit on one OCR line; OCR cannot read text that is tiny, stylised or low-contrast;
@@ -218,6 +225,72 @@ itself, or run shell commands. Any model-supplied `label` or `description` is di
   the reason shown with an approval request is the model's own words and is not verified; a click on an element
   with no readable label can't be judged; the model's plan progress is self-reported. Review approval prompts.
 
+## Browser, files and applications (Phase 4)
+
+**One-time setup** (the quickstart script does this): `pip install -r requirements.txt` then
+
+```
+python -m playwright install chromium
+```
+
+This downloads a separate copy of Chromium (about 150 MB) that the operator controls. It is **not your own
+Chrome**: it starts with no logins, cookies or extensions and discards everything when it closes. Use
+`browser_channel: chrome` to drive the Chrome installed on your Mac instead (still a fresh private profile).
+
+```
+python main.py browse https://example.com
+```
+
+shows exactly what the operator sees on a page: the visible interactive elements with ids, and the visible
+text. It clicks nothing. Task files and the agent use these actions:
+
+| Action | Purpose |
+|---|---|
+| `browser_goto`, `browser_back`, `browser_tabs`, `browser_close` | navigate, tabs (`list`, `new`, `switch`, `close`), end the session |
+| `browser_click` | by `id` (from the page list), `text` or `selector`; `nth` to choose among several; `"download": true` saves a file |
+| `browser_fill` | by `id`, `label` or `selector`; replaces the field's content. **Never works on password or card fields** |
+| `browser_press` | `enter`, `tab`, `escape`, arrows, or one character |
+| `browser_read`, `browser_wait`, `browser_screenshot` | page text, wait for text/element, save a page screenshot |
+| `open_app` | launch an application or switch to it (`open -a`) |
+| `list_dir`, `make_folder`, `move_path`, `open_path` | files, **only inside `allowed_directories`** (empty by default, so off) |
+
+**DOM first, screen second.** With a browser open, the agent sees the page's DOM (reliable, no OCR needed).
+If a page exposes no interactive elements (a canvas app, for instance) it is also shown the screen view.
+Closing the browser returns to desktop mode.
+
+### Browser, file and app safety
+
+- **URLs:** only `http`/`https`, no `user:pass@`. Private, local and carrier-NAT addresses are blocked by default
+  (`browser_allow_private_hosts: false`), including `0x7f.1`-style spellings and names that resolve to private
+  addresses. Redirects are checked hop by hop, because the browser's own interception only sees the first
+  request of a redirect chain. An optional `browser_allowed_domains` list restricts top-level navigation.
+  A denied URL never even starts the browser.
+- **Secrets:** the operator never fills password or card-number fields; the agent is told to ask you to type
+  them yourself, in the visible browser window. Values of those fields are never read.
+- **Submitting forms:** a click or Enter that would submit a `POST` form, or any form containing a password or
+  card field, needs your approval, **whatever the button says** ("Okay", "Go"). Plain `GET` searches do not.
+  Buy / Pay / Send / Delete-style labels need approval as everywhere else. The target is re-checked after you
+  approve, so a page that rearranges itself cannot redirect your approval.
+- **Pages are untrusted:** only visible elements and text are shown to the model (hidden text is a classic
+  injection hiding place), everything is sanitised and delimited, and the agent attaches the label the page
+  showed at observation time, so a click is refused if the page has changed under it.
+- **Downloads** go only to `browser_download_dir` (default `logs/downloads`), with sanitised names, no
+  overwriting, a 100 MB cap, and **applications, installers and scripts are never saved**.
+- **Files:** no delete action exists. Moves never overwrite. Paths are fully resolved (`..` and symlinks) and
+  must lie inside `allowed_directories`; applications, installers and scripts cannot be opened.
+- **Apps:** `open_app` respects `allowed_apps`; with an `allowed_apps` list, browser automation must be
+  opted into by adding `browser` to it.
+- **Privacy:** each browser session is a fresh private context; nothing is saved to disk except what you
+  download. Page text is passed to the model like screen text (see "What is sent where"); the audit log keeps
+  only short scrubbed previews.
+
+**Honest limits.** Content inside iframes and shadow DOM is not listed. The domain allowlist covers top-level
+navigation (sub-resources and iframes only get the private-network check). A DNS answer that changes between
+the check and the connection can still slip past the private-address rule. Redirect checking fetches each request
+through the interceptor, which works for ordinary sites but could differ from the browser's own network stack on
+unusual setups (corporate TLS inspection, client certificates). The agent has no memory across runs, so it
+re-reads pages each time.
+
 ## Safety model
 
 Every action goes through `security/action_validator.py` before it runs:
@@ -289,17 +362,35 @@ sticky: `run` refuses to start until `python main.py reset-stop`.
 19. Judge the quality honestly: did the model choose sensible elements? How long was each step? Small local models often
     struggle; try a larger one or a cloud model before concluding the design is wrong.
 
+### Phase 4 (browser, files, apps; do these in order)
+20. `python main.py doctor` -> the "web browser automation" line should say Chromium is installed; if not, run
+    `python -m playwright install chromium`.
+21. `python main.py browse https://example.com` -> a visible Chromium window opens, then the terminal shows the page
+    with a `<page>` block listing the "More information" link. The window closes when the command ends.
+22. `python main.py run examples/10_browser_read_example_com.json` and then `examples/11_browser_click_link_and_back.json`.
+    Check that the browser window behaves as described in each file.
+23. Private addresses: `python main.py browse http://192.168.1.1/` must refuse immediately (no window opens).
+24. Safety on a harmless local page: with Python's built-in server in another terminal
+    (`python3 -m http.server 8000` in an empty folder containing a page with a form) and
+    `OPERATOR_BROWSER_ALLOW_PRIVATE_HOSTS=true`, an agent or task that clicks a POST form's submit button must ask you first.
+25. Files: `mkdir ~/operator-workspace`, then `OPERATOR_ALLOWED_DIRECTORIES=~/operator-workspace python main.py run examples/12_files_workspace.json`.
+    Folders appear and Finder opens the demo folder. Without the variable it must refuse.
+26. Apps: `python main.py run examples/13_switch_applications.json` switches Finder, TextEdit, Finder.
+27. Agent on the web (needs a model, see Phase 3): `python main.py agent "Open example.com and tell me what the page says"`.
+    Press Ctrl+C mid-run once to confirm it stops quickly, including while the browser is waiting.
+
 Please send back: the annotated image(s), the `analyze` timing, anything that deviated, and
 `logs/audit.jsonl` for any failed run.
 
 ## Project layout
 
 ```
+browser/       browser engine (policy, manager, DOM actions, navigation), run on one dedicated thread
 core/          action model, tasks, orchestrator, planner, decision engine, agent loop, audit log, composition root
 intelligence/  language-model clients, prompts and decision parsing, screenshot encoding
 adapters/      DesktopBackend + mock/PyAutoGUI/macOS implementations; accessibility provider
 perception/    screenshot, OCR engines, text matcher, shape detector, screen analyzer, waiting, annotate
-interaction/   mouse, keyboard, clipboard, window manager, desktop controller
+interaction/   mouse, keyboard, clipboard, window manager, file operations, desktop controller
 security/      permissions, action validator, approvals, emergency stop, redaction
 config/        defaults (default.yaml) and settings loader
 examples/      runnable task files        tests/   automated tests        logs/   runtime output
@@ -313,7 +404,7 @@ OS-specific code lives only in `adapters/`; everything else is testable with `Mo
 python -m unittest discover -s tests -t .
 ```
 
-That is 317 tests in about 100 seconds, with no display needed. Tests that need Tesseract skip themselves if it is missing. The tests are plain `unittest` and also run under
+That is 480 tests in about 3.5 minutes, with no display needed. Tests that need Tesseract or Playwright's Chromium skip themselves if it is missing. The tests are plain `unittest` and also run under
 `pytest`. Safety-critical behaviours (post-approval re-verification, label approval, exact-match rule for short
 words, ambiguity refusal, no reading of text-field values) were mutation-checked: each was deliberately broken
 and a test failed.
@@ -331,7 +422,7 @@ See `config/default.yaml` (documented). Override any key with `OPERATOR_<KEY>` e
 | 1 | Screenshot, mouse, keyboard, clipboard, task runner, emergency stop | Done in code and mock-tested; **awaiting Mac verification** |
 | 2 | OCR, control detection, accessibility adapter, screen analysis, `click_text`, intelligent waiting | Done in code and tested on synthetic screens; **awaiting Mac verification** |
 | 3 | LLM clients (Ollama, Anthropic, OpenAI-compatible), planner, perception -> reasoning -> action -> verification loop | Done in code; tested with a scripted model and fake servers; **awaiting Mac verification with a real model** |
-| 4 | Playwright browser engine (DOM first, vision fallback), app switching, desktop workflows | Next |
-| 5 | Failure detection, retries, checkpoints, resume | |
+| 4 | Playwright browser engine (DOM first, screen fallback), app switching, files | Done in code; tested on a real Chromium and a local site; **awaiting Mac verification** |
+| 5 | Failure detection, retries, checkpoints, resume | Next |
 | 6 | SQLite memory, FastAPI + WebSocket API, React dashboard, global stop hotkey | |
 | 7 | The 12 end-to-end scenarios, optimisation, full documentation | |

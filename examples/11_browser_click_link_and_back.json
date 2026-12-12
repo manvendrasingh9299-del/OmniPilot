@@ -1,0 +1,11 @@
+{
+  "goal": "Phase 4 check: click a link by its text, read the new page, go back",
+  "steps": [
+    {"type": "browser_goto", "url": "https://example.com"},
+    {"type": "browser_click", "text": "More information"},
+    {"type": "browser_wait", "text": "IANA", "timeout": 15},
+    {"type": "browser_read", "max_chars": 500},
+    {"type": "browser_back"},
+    {"type": "browser_close"}
+  ]
+}

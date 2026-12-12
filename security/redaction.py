@@ -7,6 +7,7 @@ human) must pass through these helpers so that credentials are never written in 
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -54,3 +55,28 @@ def redact_obj(obj: Any, max_len: int = 200) -> Any:
     if isinstance(obj, (list, tuple)):
         return [redact_obj(v, max_len) for v in obj]
     return obj
+
+
+def sanitize_untrusted(text: str, limit: int = 80, keep_newlines: bool = False) -> str:
+    """Make text read from the screen, a web page or a file listing safe to show a model.
+
+    Removes control characters, collapses whitespace, scrubs secret patterns, neutralises ``<``/``>``
+    so the text cannot close the data block it is embedded in, and truncates. With ``keep_newlines``
+    line breaks survive (at most one blank line in a row), which keeps listings readable.
+    """
+    # Whitespace controls become spaces (or, when kept, line breaks) BEFORE other controls are dropped,
+    # otherwise "a\nb" would turn into "ab".
+    if keep_newlines:
+        text = re.sub(r"[\t\v\f\u2028\u2029]", " ", text.replace("\r\n", "\n").replace("\r", "\n"))
+    else:
+        text = re.sub(r"[\t\r\n\v\f\u2028\u2029]", " ", text)
+    allowed = {" ", "\n"} if keep_newlines else {" "}
+    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "C" or ch in allowed)
+    if keep_newlines:
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r" ?\n ?", "\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    else:
+        text = re.sub(r"\s+", " ", text).strip()
+    text = redact_text(text).replace("<", "(").replace(">", ")")
+    return text if len(text) <= limit else text[: limit - 1] + "…"

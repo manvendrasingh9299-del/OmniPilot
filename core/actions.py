@@ -9,6 +9,7 @@ can reach the desktop.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Mapping
@@ -43,6 +44,23 @@ class ActionType(str, Enum):
     CLICK_TEXT = "click_text"
     WAIT_FOR_TEXT = "wait_for_text"
     WAIT_UNTIL_STABLE = "wait_until_stable"
+    # applications and files (Phase 4)
+    OPEN_APP = "open_app"
+    OPEN_PATH = "open_path"
+    LIST_DIR = "list_dir"
+    MAKE_FOLDER = "make_folder"
+    MOVE_PATH = "move_path"
+    # browser (Phase 4)
+    BROWSER_GOTO = "browser_goto"
+    BROWSER_CLICK = "browser_click"
+    BROWSER_FILL = "browser_fill"
+    BROWSER_PRESS = "browser_press"
+    BROWSER_READ = "browser_read"
+    BROWSER_TABS = "browser_tabs"
+    BROWSER_WAIT = "browser_wait"
+    BROWSER_BACK = "browser_back"
+    BROWSER_SCREENSHOT = "browser_screenshot"
+    BROWSER_CLOSE = "browser_close"
 
 
 class Risk(str, Enum):
@@ -82,7 +100,33 @@ _SPECS: dict[ActionType, tuple[dict[str, str], dict[str, str]]] = {
         {"text": "query"}, {"timeout": "number", "gone": "bool", "exact": "bool"},
     ),
     ActionType.WAIT_UNTIL_STABLE: ({}, {"timeout": "number", "stable_for": "number"}),
+    ActionType.OPEN_APP: ({"name": "appname"}, {}),
+    ActionType.OPEN_PATH: ({"path": "path"}, {}),
+    ActionType.LIST_DIR: ({"path": "path"}, {}),
+    ActionType.MAKE_FOLDER: ({"path": "path"}, {}),
+    ActionType.MOVE_PATH: ({"src": "path", "dst": "path"}, {}),
+    ActionType.BROWSER_GOTO: ({"url": "url"}, {}),
+    ActionType.BROWSER_CLICK: ({}, {"id": "elid", "text": "query", "selector": "selector", "nth": "posint",
+                                    "exact": "bool", "download": "bool", "expect_label": "str"}),
+    ActionType.BROWSER_FILL: ({"text": "str"}, {"id": "elid", "label": "query", "selector": "selector",
+                                                "nth": "posint", "sensitive": "bool", "expect_label": "str"}),
+    ActionType.BROWSER_PRESS: ({"key": "str"}, {}),
+    ActionType.BROWSER_READ: ({}, {"selector": "selector", "max_chars": "posint"}),
+    ActionType.BROWSER_TABS: ({"action": "tabaction"}, {"index": "posint", "url": "url"}),
+    ActionType.BROWSER_WAIT: ({}, {"text": "query", "selector": "selector", "gone": "bool", "timeout": "number"}),
+    ActionType.BROWSER_BACK: ({}, {}),
+    ActionType.BROWSER_SCREENSHOT: ({}, {"label": "str"}),
+    ActionType.BROWSER_CLOSE: ({}, {}),
 }
+
+# Exactly one of these parameters must be given (how the target element is identified).
+_ONE_OF: dict[ActionType, tuple[str, ...]] = {
+    ActionType.BROWSER_CLICK: ("id", "text", "selector"),
+    ActionType.BROWSER_FILL: ("id", "label", "selector"),
+    ActionType.BROWSER_WAIT: ("text", "selector"),
+}
+BROWSER_ACTIONS = frozenset(t for t in ActionType if t.value.startswith("browser_"))
+FILE_ACTIONS = frozenset({ActionType.OPEN_PATH, ActionType.LIST_DIR, ActionType.MAKE_FOLDER, ActionType.MOVE_PATH})
 
 _BUTTONS = {"left", "right", "middle"}
 
@@ -113,6 +157,19 @@ def _check_param(action: str, name: str, kind: str, value: Any) -> None:
               and value[2] > 0 and value[3] > 0)
     elif kind == "bool":
         ok = isinstance(value, bool)
+    elif kind == "path":
+        ok = isinstance(value, str) and 0 < len(value.strip()) <= 1000 and "\x00" not in value
+    elif kind == "url":
+        ok = (isinstance(value, str) and 0 < len(value.strip()) <= 2000
+              and not any(c.isspace() or ord(c) < 32 for c in value.strip()))
+    elif kind == "appname":
+        ok = isinstance(value, str) and re.fullmatch(r"\w[\w .&'()+\-]{0,78}", value) is not None
+    elif kind == "elid":
+        ok = isinstance(value, str) and re.fullmatch(r"[A-Za-z]{1,3}\d{1,5}", value) is not None
+    elif kind == "selector":
+        ok = isinstance(value, str) and 0 < len(value.strip()) <= 500
+    elif kind == "tabaction":
+        ok = value in {"list", "new", "switch", "close"}
     elif kind == "button":
         ok = value in _BUTTONS
     elif kind == "str_list":
@@ -168,6 +225,18 @@ class Action:
             raise ActionValidationError("scroll: give both x and y, or neither")
         if self.type is ActionType.WAIT and self.params["seconds"] > MAX_WAIT_SECONDS:
             raise ActionValidationError(f"wait: seconds must be <= {MAX_WAIT_SECONDS}")
+        if self.type in _ONE_OF:
+            given = [k for k in _ONE_OF[self.type] if k in self.params]
+            if len(given) != 1:
+                raise ActionValidationError(f"{name}: give exactly one of {', '.join(_ONE_OF[self.type])}")
+        if self.type is ActionType.BROWSER_TABS:
+            action = self.params["action"]
+            if action in {"switch", "close"} and "index" not in self.params:
+                raise ActionValidationError(f"{name}: {action} needs an index")
+            if "url" in self.params and action != "new":
+                raise ActionValidationError(f"{name}: url is only valid with action 'new'")
+        if self.type is ActionType.BROWSER_READ and not 100 <= self.params.get("max_chars", 4000) <= 20000:
+            raise ActionValidationError(f"{name}: max_chars must be between 100 and 20000")
         for key in ("timeout", "stable_for"):
             if self.params.get(key, 0) > MAX_WAIT_SECONDS:
                 raise ActionValidationError(f"{name}: {key} must be <= {MAX_WAIT_SECONDS}")

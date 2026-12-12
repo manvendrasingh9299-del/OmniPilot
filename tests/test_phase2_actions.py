@@ -129,7 +129,8 @@ class ClickTextEndToEndTests(SystemTestCase):
         draw_login_screen(self.backend)
         t = await s.orchestrator.run_task(task({"type": "click_text", "text": "Delete account"}))
         self.assertIs(t.status, TaskStatus.FAILED)
-        self.assertIn("screen changed while waiting for approval", t.error)
+        self.assertIn("changed while waiting for approval", t.error)
+        self.assertIn("Delete account", t.error)
         self.assertEqual(self.backend.events_of("click"), [])
 
     async def test_screen_unchanged_during_approval_still_clicks(self):

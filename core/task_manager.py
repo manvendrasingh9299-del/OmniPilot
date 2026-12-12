@@ -33,7 +33,8 @@ class Step:
     status: TaskStatus = TaskStatus.PENDING
     attempts: int = 0
     error: str | None = None
-    result: dict[str, Any] = field(default_factory=dict)
+    result: dict[str, Any] = field(default_factory=dict)     # log-safe summary
+    data: dict[str, Any] = field(default_factory=dict)       # full payload, kept in memory only
     started_at: float | None = None
     finished_at: float | None = None
 

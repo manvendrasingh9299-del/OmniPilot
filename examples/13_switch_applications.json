@@ -1,0 +1,10 @@
+{
+  "goal": "Phase 4 check: switch between applications",
+  "steps": [
+    {"type": "open_app", "name": "Finder"},
+    {"type": "wait", "seconds": 1},
+    {"type": "open_app", "name": "TextEdit"},
+    {"type": "wait", "seconds": 1},
+    {"type": "open_app", "name": "Finder"}
+  ]
+}

@@ -38,6 +38,7 @@ class MockBackend(DesktopBackend):
         self._permission_issues = permission_issues or []
         self._failures: dict[str, list[Exception]] = {}
         self.events: list[tuple[Any, ...]] = []
+        self.apps = ["Finder", "Safari", "TextEdit"]
         self.clipboard = ""
         self.typed: list[str] = []
 
@@ -172,6 +173,19 @@ class MockBackend(DesktopBackend):
     def set_clipboard(self, text: str) -> None:
         self._do("set_clipboard", text)
         self.clipboard = text
+
+    def open_app(self, name: str) -> None:
+        self._do("open_app", name)
+        self._window = WindowInfo(name, "")
+        if name not in self.apps:
+            self.apps.append(name)
+
+    def list_apps(self) -> list[str]:
+        self._do("list_apps")
+        return list(self.apps)
+
+    def open_path(self, path: str) -> None:
+        self._do("open_path", path)
 
     def active_window(self) -> WindowInfo | None:
         return self._window

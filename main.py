@@ -5,6 +5,7 @@ Usage:
     python main.py screenshot [--out FILE]   capture the screen
     python main.py analyze [--annotate F]    OCR + shapes (+ accessibility with --ax) on the screen
     python main.py find "text" [--exact]     where would click_text click? (never clicks)
+    python main.py browse URL                open a page in the automated browser and show what the operator sees
     python main.py llm-check                 verify the configured language model works
     python main.py plan "goal"               show how the model would break a goal into steps
     python main.py agent "goal"              let the model operate the computer toward a goal
@@ -23,6 +24,7 @@ import os
 import shutil
 import signal
 import sys
+from pathlib import Path
 
 from config.settings import KEY_ENV, Settings
 from core.bootstrap import build_system
@@ -57,6 +59,10 @@ def _build_parser() -> argparse.ArgumentParser:
     find.add_argument("--exact", action="store_true", help="no fuzzy matching")
     find.add_argument("--annotate", metavar="PNG", help="save the screenshot with the matches highlighted")
     find.add_argument("--ax", action="store_true", help="also read the macOS accessibility tree")
+    browse = sub.add_parser("browse", help="open a page and show its interactive elements (nothing is clicked)")
+    browse.add_argument("url")
+    browse.add_argument("--headless", action="store_true", help="do not show the browser window")
+    browse.add_argument("--screenshot", metavar="PNG", help="also save a screenshot of the page")
     sub.add_parser("llm-check", help="verify the language model configuration")
     plan = sub.add_parser("plan", help="show a plan for a goal (no actions are taken)")
     plan.add_argument("goal")
@@ -129,6 +135,22 @@ def _doctor(settings: Settings) -> int:
     except OSError as exc:
         line("FAIL", f"logs directory not writable: {exc}")
         problems += 1
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            exe = Path(pw.chromium.executable_path)
+        if exe.exists():
+            line("OK", "web browser automation: Playwright Chromium is installed")
+        else:
+            line("WARN", "web browser automation: the browser is not installed (only needed for browser_* actions): "
+                         "python -m playwright install chromium")
+    except Exception as exc:  # noqa: BLE001
+        line("WARN", f"web browser automation unavailable ({str(exc).splitlines()[0][:80]}): pip install playwright")
+    if settings.allowed_directories:
+        line("OK", f"file actions enabled for {len(settings.allowed_directories)} folder(s): {', '.join(settings.allowed_directories)}")
+    else:
+        line("OK", "file actions are off (set allowed_directories to enable list_dir / make_folder / move_path / open_path)")
     if settings.llm_provider == "none":
         line("OK", "language model: not configured (plan/agent disabled; nothing is sent anywhere)")
     else:
@@ -227,6 +249,26 @@ def _llm_client(settings: Settings):
     return client
 
 
+def _browse(settings: Settings, args: argparse.Namespace) -> int:
+    from intelligence.reasoning import build_page_observation_text
+
+    system = build_system(settings)
+    if args.headless:
+        system.browser.headless = True
+    try:
+        opened = system.browser.goto(args.url)
+        page = system.browser.observe(settings.agent_max_elements)
+        print(f"Opened {opened['url']} ({opened['title']!r}, HTTP {opened['status']})")
+        print(build_page_observation_text(page, settings.agent_max_elements))
+        if args.screenshot:
+            saved = system.browser.screenshot("browse")["path"]
+            shutil.copyfile(saved, args.screenshot)
+            print(f"Screenshot: {args.screenshot}")
+    finally:
+        system.browser.close()
+    return EXIT_OK
+
+
 def _llm_check(settings: Settings) -> int:
     from intelligence.llm_client import create_llm_client
 
@@ -265,6 +307,13 @@ async def _agent(settings: Settings, goal: str) -> int:
         asyncio.get_running_loop().add_signal_handler(signal.SIGINT, lambda: system.stop.trigger("Ctrl+C"))
     except (NotImplementedError, RuntimeError, ValueError):
         pass
+    try:
+        return await _agent_run(settings, system, agent, goal)
+    finally:
+        system.browser.close()
+
+
+async def _agent_run(settings: Settings, system, agent, goal: str) -> int:
     print(f"Agent goal: {goal}\n(limits: {settings.agent_max_steps} steps, {settings.agent_max_llm_calls} model calls; "
           "Ctrl+C stops it; risky actions ask you first)")
     result = await agent.run(goal)
@@ -297,7 +346,10 @@ async def _run(settings: Settings, task_file: str) -> int:
         pass
     print(f"Running task {task.id}: {task.goal or '(no goal)'} [{len(task.steps)} steps, "
           f"backend={system.backend.name}]")
-    await system.orchestrator.run_task(task)
+    try:
+        await system.orchestrator.run_task(task)
+    finally:
+        system.browser.close()
     for i, step in enumerate(task.steps, start=1):
         extra = f" - {step.error}" if step.error else ""
         print(f"  {i:>2}. {step.status.value:<22} {step.action.summary()}{extra}")
@@ -332,6 +384,8 @@ def main(argv: list[str] | None = None) -> int:
             return _analyze(settings, args)
         if args.command == "find":
             return _find(settings, args)
+        if args.command == "browse":
+            return _browse(settings, args)
         if args.command == "llm-check":
             return _llm_check(settings)
         if args.command == "plan":
