@@ -46,3 +46,11 @@ agent_max_steps: 25        # actions per agent run
 agent_max_failures: 3      # consecutive failed actions before giving up
 agent_max_llm_calls: 60    # model requests per agent run (a cost and runaway limit)
 agent_max_elements: 80     # screen elements described to the model per step
+
+# Browser automation (Phase 4)
+browser_headless: false          # false = you can watch the browser window (recommended)
+browser_channel: ""              # "" = Playwright's bundled Chromium; "chrome" or "msedge" = the browser installed on this Mac
+browser_allowed_domains: []      # empty = any PUBLIC site; otherwise only these domains (and subdomains), including redirects
+browser_allow_private_hosts: false   # false blocks localhost, 192.168.x.x, 10.x.x.x and similar (protects your router and local services)
+browser_download_dir: ""         # downloads go here and nowhere else (empty = logs/downloads)
+browser_timeout: 15              # seconds per browser operation

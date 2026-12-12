@@ -13,7 +13,7 @@ import time
 from typing import TYPE_CHECKING, Awaitable
 
 from adapters.base import WindowInfo
-from core.actions import ActionResult, ActionType
+from core.actions import ActionResult
 from config.settings import Settings
 from core.audit_log import AuditLog
 from core.errors import (
@@ -21,7 +21,8 @@ from core.errors import (
 )
 from core.state_manager import StateManager
 from core.task_manager import Step, Task, TaskManager, TaskStatus
-from security.action_validator import ActionValidator, Decision
+from core.actions import Action
+from security.action_validator import ActionValidator, Decision, ValidationResult
 from security.approval_manager import ApprovalManager, ApprovalRequest
 from security.emergency_stop import CornerWatcher, EmergencyStop
 
@@ -97,6 +98,13 @@ class Orchestrator:
             )
         return task
 
+    def _denied(self, task: Task, index: int, action: Action, verdict: ValidationResult) -> None:
+        self.audit.record(
+            "action_denied", task_id=task.id, step=index, action=action.loggable(),
+            reason=verdict.reason, category=verdict.category,
+        )
+        raise PermissionDeniedError(verdict.reason)
+
     def _start_corner_watcher(self) -> CornerWatcher | None:
         if not self.watch_corners:
             return None
@@ -115,17 +123,16 @@ class Orchestrator:
         step.attempts += 1
 
         window = await self._active_window() if self.validator.policy.allowed_apps else None
-        # click_text is resolved FIRST so the safety check can judge the real target.
-        target = None
-        if action.type is ActionType.CLICK_TEXT:
-            target = await asyncio.to_thread(self.controller.resolve_target, action)
-        verdict = self.validator.validate(action, window, target.label if target else None)
+        # Deny early, before touching the screen or the browser at all.
+        first = self.validator.validate(action, window)
+        if first.decision is Decision.DENY:
+            return self._denied(task, index, action, first)
+        # Targets of clicks/fills are resolved FIRST so the safety check judges the real target.
+        resolution = await asyncio.to_thread(self.controller.resolve, action)
+        verdict = self.validator.validate(
+            action, window, resolution.label if resolution else None, resolution.kind if resolution else None)
         if verdict.decision is Decision.DENY:
-            self.audit.record(
-                "action_denied", task_id=task.id, step=index, action=action.loggable(),
-                reason=verdict.reason, category=verdict.category,
-            )
-            raise PermissionDeniedError(verdict.reason)
+            return self._denied(task, index, action, verdict)
 
         if verdict.decision is Decision.NEEDS_APPROVAL:
             task.status = step.status = TaskStatus.WAITING_FOR_APPROVAL
@@ -144,27 +151,26 @@ class Orchestrator:
             )
             if not approved:
                 raise ApprovalDeniedError(f"Approval denied: {verdict.reason}")
-            if target is not None:
-                # The screen may have changed while a human was deciding: re-resolve and
-                # require the SAME target, so approval always applies to what gets clicked.
-                again = await asyncio.to_thread(self.controller.resolve_target, action)
-                if abs(again.center[0] - target.center[0]) > 5 or abs(again.center[1] - target.center[1]) > 5:
+            if resolution is not None:
+                # The screen or page may have changed while a human was deciding: look the target up
+                # again and require the SAME one, so approval always applies to what gets acted on.
+                again = await asyncio.to_thread(self.controller.resolve, action)
+                if again is None or not self.controller.same_target(resolution, again):
                     raise ActionError(
-                        f"The screen changed while waiting for approval: {action.params['text']!r} "
-                        f"moved from {target.center} to {again.center}")
-                target = again
+                        f"The screen or page changed while waiting for approval: {resolution.label!r} "
+                        "is no longer the same target")
+                resolution = again
 
         self.state.update(last_action=action.summary())
         started = time.perf_counter()
-        if target is not None:
-            started_click = time.perf_counter()
-            data = await asyncio.to_thread(self.controller.click_resolved, target, dict(action.params))
-            result = ActionResult(True, data, (time.perf_counter() - started_click) * 1000)
+        if resolution is not None:
+            result = await asyncio.to_thread(self.controller.execute_resolved, action, resolution)
         else:
             result = await asyncio.to_thread(self.controller.execute, action)
         sensitive = bool(action.params.get("sensitive"))
         step.status, step.finished_at = TaskStatus.COMPLETED, time.time()
         step.result = result.loggable(sensitive)
+        step.data = result.data
         shot_path = None
         if self.settings.screenshot_after == "always":
             shot_path = await self._capture(f"{task.id}_step{index + 1}")

@@ -9,6 +9,8 @@ desktop with ``python main.py doctor`` and the smoke-test task files.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -168,3 +170,17 @@ class PyAutoGUIBackend(DesktopBackend):
             raise
         except Exception as exc:  # noqa: BLE001
             raise BackendError(f"Could not write the clipboard: {exc}") from exc
+
+    # -- files ---------------------------------------------------------
+    def open_path(self, path: str) -> None:
+        """Open a file or folder with the system default (list arguments, never a shell)."""
+        if sys.platform == "win32":
+            os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
+            return
+        command = ["open", path] if sys.platform == "darwin" else ["xdg-open", path]
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BackendError(f"Could not open the file: {exc}") from None
+        if proc.returncode != 0:
+            raise BackendError(f"Could not open the file: {proc.stderr.strip()[:200] or 'unknown error'}")

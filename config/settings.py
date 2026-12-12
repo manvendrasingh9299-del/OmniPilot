@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
@@ -16,6 +17,7 @@ BACKENDS = {"auto", "mock", "pyautogui"}
 SCREENSHOT_MODES = {"never", "on_error", "always"}
 OCR_ENGINES = {"auto", "tesseract", "vision"}
 LLM_PROVIDERS = {"none", "ollama", "anthropic", "openai"}
+BROWSER_CHANNELS = {"", "chrome", "msedge"}
 KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 
 _KINDS = {
@@ -31,6 +33,8 @@ _KINDS = {
     "llm_max_tokens": "int", "llm_temperature": "float", "llm_max_retries": "int",
     "llm_num_ctx": "int", "llm_use_vision": "bool", "agent_max_steps": "int",
     "agent_max_failures": "int", "agent_max_llm_calls": "int", "agent_max_elements": "int",
+    "browser_headless": "bool", "browser_channel": "str", "browser_allowed_domains": "list",
+    "browser_allow_private_hosts": "bool", "browser_download_dir": "path", "browser_timeout": "float",
 }
 
 
@@ -113,6 +117,12 @@ class Settings:
     agent_max_failures: int = 3
     agent_max_llm_calls: int = 60
     agent_max_elements: int = 80
+    browser_headless: bool = False
+    browser_channel: str = ""
+    browser_allowed_domains: list[str] = field(default_factory=list)
+    browser_allow_private_hosts: bool = False
+    browser_download_dir: Path | None = None
+    browser_timeout: float = 15.0
     #: Never read from YAML; comes from the environment / .env only, and is hidden from repr().
     api_key: str = field(default="", repr=False)
 
@@ -121,6 +131,7 @@ class Settings:
         self.screenshot_dir = _as_path(self.screenshot_dir or self.logs_dir / "screenshots")
         self.audit_log_path = _as_path(self.audit_log_path or self.logs_dir / "audit.jsonl")
         self.stop_file = _as_path(self.stop_file or self.logs_dir / "STOP")
+        self.browser_download_dir = _as_path(self.browser_download_dir or self.logs_dir / "downloads")
         try:
             self.display_index = int(self.display_index)
             for name in ("action_delay", "move_duration", "type_interval", "approval_timeout", "key_delay", "clipboard_restore_delay"):
@@ -182,6 +193,24 @@ class Settings:
             raise ConfigError("agent_max_llm_calls must be between 1 and 1000")
         if not 10 <= self.agent_max_elements <= 500:
             raise ConfigError("agent_max_elements must be between 10 and 500")
+        for name in ("browser_headless", "browser_allow_private_hosts"):
+            if not isinstance(getattr(self, name), bool):
+                raise ConfigError(f"{name} must be true or false")
+        if self.browser_channel not in BROWSER_CHANNELS:
+            raise ConfigError(f"browser_channel must be one of {sorted(BROWSER_CHANNELS)}, got {self.browser_channel!r}")
+        try:
+            self.browser_timeout = float(self.browser_timeout)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"Invalid browser_timeout: {exc}") from exc
+        if not 1 <= self.browser_timeout <= 120:
+            raise ConfigError("browser_timeout must be between 1 and 120 seconds")
+        cleaned = []
+        for domain in self.browser_allowed_domains:
+            d = str(domain).strip().lower().lstrip(".")
+            if not re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", d) or ".." in d:
+                raise ConfigError(f"browser_allowed_domains: {domain!r} is not a bare domain name (no scheme, path or port)")
+            cleaned.append(d)
+        self.browser_allowed_domains = cleaned
         if not isinstance(self.llm_use_vision, bool):
             raise ConfigError("llm_use_vision must be true or false")
         if not 0.5 <= self.text_match_threshold <= 1.0:

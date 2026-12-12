@@ -25,11 +25,14 @@ from typing import TYPE_CHECKING
 from core.actions import Action, ActionType
 from core.blocking import call_blocking
 from core.decision_engine import DecisionEngine
-from core.errors import DecisionError, EmergencyStopError, LLMError
+from browser.browser_actions import PageObservation
+from core.errors import ActionError, BackendError, DecisionError, EmergencyStopError, LLMError
 from core.planner import Plan, Planner
 from core.task_manager import Step, Task, TaskStatus
 from intelligence.llm_client import LLMClient
-from intelligence.reasoning import ClickElement, Decision, HistoryEntry, build_observation_text
+from intelligence.reasoning import (
+    ClickElement, Decision, HistoryEntry, build_observation_text, build_page_observation_text,
+)
 from intelligence.vision_model import encode_screenshot
 from perception.elements import ScreenAnalysis, rect_area, rect_contains_point
 from perception.waiting import screens_differ
@@ -41,8 +44,19 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 COORDINATE_CLICKS = {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.RIGHT_CLICK, ActionType.DRAG}
+BROWSER_TYPES = {t for t in ActionType if t.value.startswith("browser_")}
 NO_SETTLE = {ActionType.WAIT, ActionType.WAIT_FOR_TEXT, ActionType.WAIT_UNTIL_STABLE}
 STUCK_REPEATS = 3
+BROWSER_ID_ACTIONS = {ActionType.BROWSER_CLICK, ActionType.BROWSER_FILL}
+
+
+@dataclass
+class Observation:
+    """What the agent currently sees: the desktop screen, a web page, or both (DOM fallback)."""
+
+    text: str                              # exactly what the model is shown
+    analysis: ScreenAnalysis | None = None   # desktop view (None when only the page is shown)
+    page: PageObservation | None = None      # web page view (None when no browser is open)
 
 
 @dataclass
@@ -114,11 +128,8 @@ class Agent:
                             model=self.engine.client.model, max_steps=cfg.agent_max_steps)
         try:
             system.stop.check()
-            analysis = await self._analyze()
-            window = await call_blocking(system.controller.windows.active_window, stop=system.stop)
-            plan, calls = await call_blocking(
-                self.planner.plan, goal, build_observation_text(analysis, window, cfg.agent_max_elements),
-                stop=system.stop)
+            obs = await self._observe()
+            plan, calls = await call_blocking(self.planner.plan, goal, obs.text, stop=system.stop)
             llm_calls += calls
             system.audit.record("agent_plan", run_id=run_id, subtasks=[s.description for s in plan.subtasks])
 
@@ -126,13 +137,11 @@ class Agent:
                 system.stop.check()
                 if llm_calls >= cfg.agent_max_llm_calls:
                     return finish("limit", f"Stopped: reached the limit of {cfg.agent_max_llm_calls} model calls")
-                window = await call_blocking(system.controller.windows.active_window, stop=system.stop)
-                observation = build_observation_text(analysis, window, cfg.agent_max_elements)
                 image = None
-                if cfg.llm_use_vision:
-                    image = await asyncio.to_thread(encode_screenshot, analysis.screenshot.image)
+                if cfg.llm_use_vision and obs.analysis is not None:
+                    image = await asyncio.to_thread(encode_screenshot, obs.analysis.screenshot.image)
                 decision, calls = await call_blocking(
-                    self.engine.decide, goal, plan, history, observation, image, stop=system.stop)
+                    self.engine.decide, goal, plan, history, obs.text, image, stop=system.stop)
                 llm_calls += calls
                 if decision.subtask is not None:
                     plan.advance_to(decision.subtask)
@@ -150,7 +159,7 @@ class Agent:
                 if decision.status == "ask_user":
                     return finish("needs_input", decision.message)
 
-                step, entry, analysis, sig, screen_changed = await self._act(run_id, n, decision, analysis, denied)
+                step, entry, obs, sig, screen_changed = await self._act(run_id, n, decision, obs, denied)
                 steps.append(step)
                 history.append(entry)
                 system.audit.record("agent_step", run_id=run_id, step=n, outcome=step.outcome,
@@ -177,20 +186,21 @@ class Agent:
 
     # ------------------------------------------------------------------ one step
     async def _act(
-        self, run_id: str, n: int, decision: Decision, analysis: ScreenAnalysis, denied: set[str],
-    ) -> tuple[AgentStep, HistoryEntry, ScreenAnalysis, str, bool | None]:
+        self, run_id: str, n: int, decision: Decision, obs: Observation, denied: set[str],
+    ) -> tuple[AgentStep, HistoryEntry, Observation, str, bool | None]:
         system = self.system
-        converted = self._to_action(decision, analysis)
+        converted = self._to_action(decision, obs)
         if isinstance(converted, str):               # could not even form an action
             step = AgentStep(n, decision.thought, str(decision.action), "failed", converted)
-            return step, HistoryEntry(n, str(decision.action), "failed", converted), analysis, "", None
+            return step, HistoryEntry(n, str(decision.action), "failed", converted), obs, "", None
 
         action = converted
         sig, summary = _signature(action), _describe(action)
-        outcome, detail, task_id = "ok", "", None
+        outcome, detail, task_id, output = "ok", "", None, ""
         if sig in denied:
             outcome, detail = "denied", "this exact action was already denied; choose a different approach"
-        elif action.type in COORDINATE_CLICKS and await call_blocking(self._screen_changed, analysis, stop=system.stop):
+        elif action.type in COORDINATE_CLICKS and obs.analysis is not None and await call_blocking(
+                self._screen_changed, obs.analysis, stop=system.stop):
             outcome, detail = "skipped", "the screen changed after it was observed; look at the new screen first"
         else:
             task = Task(goal=f"agent {run_id} step {n}", steps=[Step(action)])
@@ -200,7 +210,7 @@ class Agent:
                 raise EmergencyStopError(task.error or "emergency stop")
             if task.status is not TaskStatus.COMPLETED:
                 error = task.error or "unknown error"
-                detail = error.split(": ", 1)[-1][:200]
+                detail = error.split(": ", 1)[-1][:300]
                 if error.startswith("ApprovalDeniedError"):
                     outcome, detail = "denied", "a human denied this action"
                     denied.add(sig)
@@ -209,32 +219,92 @@ class Agent:
                     denied.add(sig)
                 else:
                     outcome = "failed"
+            else:
+                output = self._output_of(task.steps[0].data)
 
-        if outcome == "ok" and action.type not in NO_SETTLE:
+        if outcome == "ok" and action.type not in NO_SETTLE and action.type not in BROWSER_TYPES:
             await call_blocking(self._settle, stop=system.stop)
-        new_analysis = await self._analyze()
-        changed = screens_differ(analysis.screenshot.image, new_analysis.screenshot.image)
+        new_obs = await self._observe()
+        changed = self._changed(obs, new_obs)
         met = None
         if decision.expect and outcome == "ok":
-            matches = await call_blocking(
-                system.analyzer.find_text, decision.expect.text, False, None, new_analysis, stop=system.stop)
-            met = bool(matches) != decision.expect.gone
+            met = await self._expectation_met(decision, new_obs)
         step = AgentStep(n, decision.thought, summary, outcome, detail, met, task_id)
-        entry = HistoryEntry(n, summary, outcome, detail, met, changed)
-        return step, entry, new_analysis, sig, changed
+        entry = HistoryEntry(n, summary, outcome, detail, met, changed, output)
+        return step, entry, new_obs, sig, changed
+
+    # ------------------------------------------------------------------ observation
+    async def _observe(self) -> Observation:
+        """DOM first: with a browser open, describe the page; otherwise (or if the page exposes no
+        interactive elements, e.g. a canvas app) describe the screen."""
+        system, cfg = self.system, self.system.settings
+        page: PageObservation | None = None
+        note = ""
+        if system.browser.is_open:
+            try:
+                page = await call_blocking(system.browser.observe, cfg.agent_max_elements, 3000, stop=system.stop)
+            except (ActionError, BackendError) as exc:
+                note = f"\n(the browser could not be read: {str(exc)[:150]})"
+        if page is not None and page.elements:
+            return Observation(build_page_observation_text(page, cfg.agent_max_elements), None, page)
+        analysis = await self._analyze()
+        window = await call_blocking(system.controller.windows.active_window, stop=system.stop)
+        text = build_observation_text(analysis, window, cfg.agent_max_elements)
+        if page is not None:
+            text = (build_page_observation_text(page, cfg.agent_max_elements)
+                    + "\nThe page exposes no interactive elements (for example a canvas app), so the screen view follows:\n" + text)
+        return Observation(text + note, analysis, page)
+
+    @staticmethod
+    def _changed(old: Observation, new: Observation) -> bool:
+        if old.analysis is not None and new.analysis is not None:
+            return screens_differ(old.analysis.screenshot.image, new.analysis.screenshot.image)
+        if old.page is not None and new.page is not None:
+            return old.page.signature != new.page.signature
+        return True
+
+    async def _expectation_met(self, decision: Decision, obs: Observation) -> bool | None:
+        """Is the expected text visible? A web page is checked through its DOM and the screen (if shown)
+        through OCR; the text counts as present if either source sees it."""
+        expect = decision.expect
+        assert expect is not None
+        system = self.system
+        found = False
+        if obs.page is not None:
+            found = bool(await call_blocking(system.browser.contains_text, expect.text, stop=system.stop))
+        if not found and obs.analysis is not None:
+            found = bool(await call_blocking(
+                system.analyzer.find_text, expect.text, False, None, obs.analysis, stop=system.stop))
+        if obs.page is None and obs.analysis is None:
+            return None
+        return found != expect.gone
+
+    @staticmethod
+    def _output_of(data: dict) -> str:
+        """Text a step produced (page text, listings) plus browser notes, shown to the model as data."""
+        parts: list[str] = []
+        if isinstance(data.get("text"), str):
+            parts.append(data["text"])
+        if data.get("downloaded"):
+            parts.append(f"Downloaded to {data['downloaded']} ({data.get('bytes', '?')} bytes)")
+        if data.get("notes"):
+            parts.append("Browser notes: " + "; ".join(str(n) for n in data["notes"]))
+        return "\n".join(parts)
 
     # ------------------------------------------------------------------ helpers
-    def _to_action(self, decision: Decision, analysis: ScreenAnalysis) -> Action | str:
+    def _to_action(self, decision: Decision, obs: Observation) -> Action | str:
         """Concrete action for the model's choice, or a message saying why there is none.
 
-        Safety: for clicks, the *agent* looks up what is on the observed screen at the click point
-        and attaches that label, so the validator can require approval for Buy/Pay/Delete-style
-        targets whatever the model claims.
+        Safety: whatever the model says about *what* it is clicking is ignored. For desktop clicks the
+        agent looks up what is under the pointer on the observed screen; for browser ids it attaches the
+        label the page had when it was observed, so a re-rendered page cannot redirect the click.
         """
         chosen = decision.action
         description = ("agent: " + decision.thought)[:200]
         if isinstance(chosen, ClickElement):
-            element = next((e for e in analysis.elements if e.id == chosen.id), None)
+            if obs.analysis is None:
+                return "No desktop screen view is available while a web page is shown; use browser_click with a page id"
+            element = next((e for e in obs.analysis.elements if e.id == chosen.id), None)
             if element is None:
                 return f"There is no element {chosen.id!r} on the current screen"
             if element.enabled is False:
@@ -246,10 +316,18 @@ class Agent:
             return Action(ActionType.CLICK, params, description=description)
         assert isinstance(chosen, Action)
         params = dict(chosen.params)
-        if chosen.type in {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.RIGHT_CLICK}:
-            label = self._label_at(analysis, params["x"], params["y"])
-            if label:
-                params["label"] = label[:200]
+        if chosen.type in COORDINATE_CLICKS:
+            if obs.analysis is None:
+                return "Coordinate clicks need the screen view, which is not shown while a web page is; use browser_click"
+            if chosen.type is not ActionType.DRAG:
+                label = self._label_at(obs.analysis, params["x"], params["y"])
+                if label:
+                    params["label"] = label[:200]
+        if chosen.type in BROWSER_ID_ACTIONS and "id" in params:
+            element = next((e for e in (obs.page.elements if obs.page else []) if e.id == params["id"]), None)
+            if element is None:
+                return f"There is no page element {params['id']!r}; look at the page list again"
+            params["expect_label"] = element.label
         return Action(chosen.type, params, description=description, risk=chosen.risk)
 
     @staticmethod

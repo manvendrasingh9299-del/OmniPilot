@@ -1,0 +1,10 @@
+{
+  "goal": "Phase 4 check: open example.com in the automated browser and read it",
+  "steps": [
+    {"type": "browser_goto", "url": "https://example.com"},
+    {"type": "browser_read", "description": "the page text appears in the audit log as a short preview"},
+    {"type": "browser_tabs", "action": "list"},
+    {"type": "browser_screenshot", "label": "example_com"},
+    {"type": "browser_close"}
+  ]
+}

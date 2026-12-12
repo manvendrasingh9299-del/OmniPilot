@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from adapters import create_backend
+from browser.browser_manager import BrowserManager
 import logging
 
 from adapters.accessibility import AccessibilityProvider, MacAccessibilityProvider
@@ -15,6 +16,7 @@ from core.orchestrator import Orchestrator
 from core.state_manager import StateManager
 from core.task_manager import TaskManager
 from interaction.desktop_controller import DesktopController
+from interaction.file_ops import FileOps
 from perception.ocr_engine import create_ocr_engine
 from perception.screen_analyzer import ScreenAnalyzer
 from perception.screenshot import ScreenshotService
@@ -50,6 +52,7 @@ class System:
     tasks: TaskManager
     screenshots: ScreenshotService
     analyzer: ScreenAnalyzer
+    browser: BrowserManager
     controller: DesktopController
     validator: ActionValidator
     approvals: ApprovalManager
@@ -79,14 +82,19 @@ def build_system(
         match_threshold=settings.text_match_threshold,
         stop=stop,
     )
-    controller = DesktopController(backend, settings, stop, screenshots, analyzer)
-    validator = ActionValidator(PermissionPolicy.from_settings(settings))
+    policy = PermissionPolicy.from_settings(settings)
+    browser = BrowserManager(
+        policy.url_policy, settings.browser_download_dir, settings.screenshot_dir,
+        headless=settings.browser_headless, channel=settings.browser_channel,
+        timeout=settings.browser_timeout, stop=stop)
+    controller = DesktopController(backend, settings, stop, screenshots, analyzer, browser, FileOps(policy, backend))
+    validator = ActionValidator(policy)
     approvals = ApprovalManager(approval_handler, settings.approval_timeout)
     orchestrator = Orchestrator(
         controller, validator, approvals, stop, audit, state, settings, tasks
     )
     orchestrator.watch_corners = settings.failsafe and backend.name != "mock"
     return System(
-        settings, backend, stop, audit, state, tasks, screenshots, analyzer, controller, validator,
+        settings, backend, stop, audit, state, tasks, screenshots, analyzer, browser, controller, validator,
         approvals, orchestrator,
     )

@@ -26,6 +26,10 @@ if [ "${SKIP_INSTALL:-0}" != "1" ]; then
   PY=.venv/bin/python
   "$PY" -m pip install --quiet --upgrade pip
   "$PY" -m pip install --quiet -r requirements.txt
+  if [ "${SKIP_BROWSER:-0}" != "1" ]; then
+    say "Installing the browser used for web automation (about 150 MB, once; SKIP_BROWSER=1 skips this)"
+    "$PY" -m playwright install chromium || printf '\n(browser install failed: web actions stay unavailable; retry with: python -m playwright install chromium)\n'
+  fi
 fi
 
 if [ "${SKIP_TESTS:-0}" != "1" ]; then

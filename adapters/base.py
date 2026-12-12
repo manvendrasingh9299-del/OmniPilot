@@ -107,6 +107,24 @@ class DesktopBackend(ABC):
         """Frontmost window, or ``None`` if this platform cannot report it."""
         return None
 
+    def open_app(self, name: str) -> None:
+        """Launch an application or bring it to the front."""
+        from core.errors import BackendError
+
+        raise BackendError("Opening applications by name is not supported on this platform yet")
+
+    def list_apps(self) -> list[str]:
+        """Names of running, visible applications."""
+        from core.errors import BackendError
+
+        raise BackendError("Listing applications is not supported on this platform yet")
+
+    def open_path(self, path: str) -> None:
+        """Open a file or folder with its default application."""
+        from core.errors import BackendError
+
+        raise BackendError("Opening files is not supported on this platform yet")
+
     def check_permissions(self) -> list[PermissionIssue]:
         """Return problems that will stop the backend working (empty list = healthy)."""
         return []

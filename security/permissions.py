@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from browser.policy import UrlPolicy
 from core.keys import normalize_combo
 
 # Shortcuts that delete data, quit apps or kill sessions. Any shortcut that *contains*
@@ -21,6 +22,12 @@ DEFAULT_DESTRUCTIVE_HOTKEYS: tuple[tuple[str, ...], ...] = (
     ("shift", "delete"),                                  # permanent delete (Windows)
     ("ctrl", "shift", "delete"),                          # clear browser data
 )
+
+# Opening these could run code, so open_path refuses them (use open_app for applications).
+EXECUTABLE_SUFFIXES = frozenset({
+    ".app", ".command", ".sh", ".bash", ".zsh", ".pkg", ".dmg", ".exe", ".bat", ".cmd", ".msi", ".scpt",
+    ".scptd", ".workflow", ".action", ".jar", ".lnk", ".desktop", ".terminal", ".ps1", ".vbs", ".iso",
+})
 
 # Typed text matching these is a risky terminal command and requires approval.
 DEFAULT_RESTRICTED_PATTERNS: tuple[str, ...] = (
@@ -50,6 +57,7 @@ class PermissionPolicy:
     allowed_directories: tuple[Path, ...] = ()
     destructive_hotkeys: frozenset[frozenset[str]] = field(default_factory=frozenset)
     restricted_text_patterns: tuple[re.Pattern[str], ...] = ()
+    url_policy: UrlPolicy = field(default_factory=UrlPolicy)
 
     @classmethod
     def build(
@@ -58,6 +66,8 @@ class PermissionPolicy:
         allowed_directories: Iterable[str | Path] = (),
         extra_destructive_hotkeys: Iterable[Iterable[str]] = (),
         extra_restricted_patterns: Iterable[str] = (),
+        browser_allowed_domains: Iterable[str] = (),
+        browser_allow_private_hosts: bool = False,
     ) -> "PermissionPolicy":
         """Combine the built-in defaults with user-configured extras."""
         combos = [*DEFAULT_DESTRUCTIVE_HOTKEYS, *(tuple(c) for c in extra_destructive_hotkeys)]
@@ -71,6 +81,7 @@ class PermissionPolicy:
                 re.compile(p, re.IGNORECASE)
                 for p in (*DEFAULT_RESTRICTED_PATTERNS, *extra_restricted_patterns)
             ),
+            url_policy=UrlPolicy(tuple(browser_allowed_domains), browser_allow_private_hosts),
         )
 
     @classmethod
@@ -81,6 +92,8 @@ class PermissionPolicy:
             allowed_directories=settings.allowed_directories,  # type: ignore[attr-defined]
             extra_destructive_hotkeys=settings.extra_destructive_hotkeys,  # type: ignore[attr-defined]
             extra_restricted_patterns=settings.extra_restricted_patterns,  # type: ignore[attr-defined]
+            browser_allowed_domains=settings.browser_allowed_domains,  # type: ignore[attr-defined]
+            browser_allow_private_hosts=settings.browser_allow_private_hosts,  # type: ignore[attr-defined]
         )
 
     def is_app_allowed(self, app_name: str) -> bool:
@@ -97,3 +110,12 @@ class PermissionPolicy:
         """
         resolved = Path(path).expanduser().resolve(strict=False)
         return any(resolved.is_relative_to(root) for root in self.allowed_directories)
+
+    def is_browser_allowed(self) -> bool:
+        """With an app allowlist, browser automation must be opted into by listing ``browser``."""
+        return not self.allowed_apps or "browser" in {a.lower() for a in self.allowed_apps}
+
+    @staticmethod
+    def is_executable_path(path: str | Path) -> bool:
+        """True for applications, installers and scripts that ``open_path`` must never open."""
+        return Path(path).suffix.lower() in EXECUTABLE_SUFFIXES
